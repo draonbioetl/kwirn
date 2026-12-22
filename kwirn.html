@@ -2419,7 +2419,7 @@ const PUZZLES = ["EG7KD5DY7Q7U5E2h1zE9CA3R7RDE2L8b194E.70604T063P80","8v5K458IAf
     if (lens && live && humanTurn()) drawLens();
     // confetti
     if (confetti.length) {
-      for (const c of confetti) { const k = (T - c.t0) / 1000; if (k < 0) continue; const x = (c.x + c.vx * k) * W, y = (c.y + c.vy * k + 0.55 * k * k) * W; c.alive = y < W + 20 && k < 4; ctx.save(); ctx.translate(x, y); ctx.rotate(c.r + c.vr * k); ctx.fillStyle = c.c; ctx.globalAlpha = Math.min(1, 3.5 - k); ctx.fillRect(-c.w * u / 2, -c.h * u / 2, c.w * u, c.h * u); ctx.restore(); }
+      for (const c of confetti) { const k = (T - c.t0) / 1000; if (k < 0) continue; const x = (c.x + c.vx * k) * W, y = (c.y + c.vy * k + 0.55 * k * k) * W; c.alive = y < W + 20 && k < 4; ctx.save(); ctx.translate(x, y); ctx.rotate(c.r + c.vr * k); ctx.fillStyle = c.c; ctx.globalAlpha = Math.min(1, 3.5 - k); const L = c.h * 1.1 * u; ctx.fillRect(-u, -L, 2 * u, 2 * L); for (const e of [-L, L]) { circle({ x: 0, y: e }, 3.2 * u); ctx.fill(); } ctx.restore(); } // loose dots and lines
       confetti = confetti.filter(c => c.alive !== false);
     }
   }
@@ -2430,7 +2430,7 @@ const PUZZLES = ["EG7KD5DY7Q7U5E2h1zE9CA3R7RDE2L8b194E.70604T063P80","8v5K458IAf
   }
   function launchConfetti() {
     if (!SPEED) return;
-    const cols = [C.a, C.b, '#f2b84b', '#6cc35a', '#c9b0ff'], t0 = performance.now();
+    const cols = [C.a, C.a, C.b], t0 = performance.now();
     for (let k = 0; k < 140; k++) confetti.push({ x: 0.5 + (Math.random() - 0.5) * 0.2, y: 0.35, vx: (Math.random() - 0.5) * 0.9, vy: -0.35 - Math.random() * 0.55, r: Math.random() * 6, vr: (Math.random() - 0.5) * 12, w: 5 + Math.random() * 6, h: 8 + Math.random() * 8, c: cols[k % cols.length], t0: t0 + Math.random() * 180 });
   }
 
