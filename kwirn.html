@@ -708,6 +708,7 @@
     if (s.rules.noPlaceInTri === 'off') return true;
     let a = 0; for (const t of s.tris) if (!t.dead) a += shapeArea(s, t);
     if (a < 0.95) return true;
+    s.tight = true; // from here on dots alone can use up the last gaps, so every move is checked
     for (let i = 0; i < 200; i++) for (let j = 0; j < 200; j++) if (canPlace(s, { x: (i + 0.5) / 200, y: (j + 0.5) / 200 })) return true;
     return false;
   }
@@ -816,7 +817,7 @@
     else if (pairTurns && !s.mit) { s.mit = 1; s.bonus = true; /* second move of a 2-move turn */ }
     else { s.turn = 1 - p; s.bonus = false; s.mit = 0; }
     // no room for another dot: the game is over and the higher score wins
-    if (s.winner === null && (u.tris || s.rules.pins) && !roomLeft(s)) {
+    if (s.winner === null && (u.tris || s.tight || s.rules.pins) && !roomLeft(s)) {
       const d = s.scores[0] - s.scores[1] + s.rules.komi; s.winner = d > 0 ? 0 : d < 0 ? 1 : 'draw'; s.full = true; u.full = true;
     }
     return u;
@@ -893,6 +894,8 @@
       }
     }
     if (!C.length) for (let k = 0; k < 400 && !C.length; k++) push({ x: rng(), y: rng() });
+    // hardly any room left: look at every spot on the lattice that roomLeft() checks
+    if (!C.length) for (let i = 0; i < 200 && C.length < 12; i++) for (let j = 0; j < 200 && C.length < 12; j++) push({ x: (i + 0.5) / 200, y: (j + 0.5) / 200 });
     return C;
   }
   function enumerate(s, p, rng, o) {
