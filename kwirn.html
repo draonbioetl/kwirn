@@ -20,7 +20,7 @@
     --mat: #d6ddd2; --mat-line: rgba(28,58,44,.06); --mat-line-major: rgba(28,58,44,.11);
     --surface: #f7f9f4; --surface-2: #edf1e9; --surface-3: #e1e7dc;
     --rule: #ccd5c7; --rule-strong: #9eab98;
-    --text: #17231d; --text-2: #39463f; --muted: #627068; --faint: #8f9b94;
+    --text: #17231d; --text-2: #39463f; --muted: #55625b; --faint: #66736c;
     --you: #2347c6; --bot: #b0283f;
     --accent: #2347c6; --accent-hover: #1a389f; --accent-ink: #ffffff;
     --good: #23804a; --bad: #c2352f;
@@ -40,7 +40,7 @@
       --mat: #0f1d17; --mat-line: rgba(170,230,200,.04); --mat-line-major: rgba(170,230,200,.08);
       --surface: #16261f; --surface-2: #1c3028; --surface-3: #243b31;
       --rule: #2a4238; --rule-strong: #446155;
-      --text: #e4ede7; --text-2: #b6c6bd; --muted: #84998e; --faint: #5f7469;
+      --text: #e4ede7; --text-2: #b6c6bd; --muted: #84998e; --faint: #7f978b;
       --you: #8ba7ff; --bot: #ff8d9f;
       --accent: #3d63e8; --accent-hover: #5175f0; --accent-ink: #ffffff;
       --good: #5cc283; --bad: #ff6f69;
@@ -55,7 +55,7 @@
     --mat: #0f1d17; --mat-line: rgba(170,230,200,.04); --mat-line-major: rgba(170,230,200,.08);
     --surface: #16261f; --surface-2: #1c3028; --surface-3: #243b31;
     --rule: #2a4238; --rule-strong: #446155;
-    --text: #e4ede7; --text-2: #b6c6bd; --muted: #84998e; --faint: #5f7469;
+    --text: #e4ede7; --text-2: #b6c6bd; --muted: #84998e; --faint: #7f978b;
     --you: #8ba7ff; --bot: #ff8d9f;
     --accent: #3d63e8; --accent-hover: #5175f0; --accent-ink: #ffffff;
     --good: #5cc283; --bad: #ff6f69;
@@ -566,7 +566,7 @@
         </div>
         <div class="rule">
           <svg viewBox="0 0 104 78"><rect x="22" y="18" width="60" height="42" rx="8" fill="var(--ink-a)" fill-opacity=".12"/><text x="52" y="46" font-size="20" font-weight="800" fill="var(--ink-a)" text-anchor="middle" font-family="Inter,system-ui">20</text></svg>
-          <div><h4>First to 20</h4><p>The first player to reach the target wins. If no line is possible, you just place your dot. If there is <b>no room left</b> for another dot, the higher score wins.</p></div>
+          <div><h4>First to 20</h4><p>The first player to reach the target wins. If no line is possible, you just place your dot. If there is <b>no room left</b> for another dot, the higher score wins. On 11 pins there is no target: most points when the pins run out.</p></div>
         </div>
         <div class="tips">
           <div class="sect">Controls</div>
@@ -3090,7 +3090,13 @@ const PUZZLES = ["EG7KD5DY7Q7U5E2h1zE9CA3R7RDE2L8b194E.70604T063P80","8v5K458IAf
     const b = e.target.closest('[data-go]'); if (!b) return; SFX.unlock();
     if (b.dataset.go === 'learn') startLesson(0); else if (b.dataset.go === 'puzzle') startPuzzle(puzzleNo()); else playSelected();
   });
-  function goHome() { if (NET.active) return; startGame({ attract: true, rules: { target: 20, maxTurns: 400 } }); setTab('play'); paintHome(); }
+  let homeArm = 0;
+  function goHome() {
+    const busy = NET.active || (S && !attract && !mode && S.winner === null && hist.length > 2);
+    if (busy && performance.now() - homeArm > 3000) { homeArm = performance.now(); toast('Press again to leave this game', { ms: 2800 }); say('Press again to leave this game'); return; }
+    if (NET.code) netLeave();
+    startGame({ attract: true, rules: { target: 20, maxTurns: 400 } }); setTab('play'); paintHome(); layout();
+  }
 
   // ======================= lessons and puzzles =======================
   // Both are ordinary positions on the ordinary board. `mode` takes over from the bots after each of your moves.
