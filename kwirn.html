@@ -238,7 +238,7 @@
   .opp .avatar { width: 36px; height: 36px; }
   .opp .oi { flex: 1; min-width: 0; }
   .opp .on1 { font-weight: 600; font-size: 14px; display: flex; align-items: center; gap: 9px; }
-  .opp .od { color: var(--muted); font-size: 12.5px; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .opp .od { color: var(--muted); font-size: 12.5px; margin-top: 1px; line-height: 1.35; }
   .pips { display: inline-flex; gap: 2px; align-items: center; }
   .pips i { width: 5px; height: 5px; border: 1px solid var(--muted); }
   .pips i.f { background: var(--text-2); border-color: var(--text-2); }
@@ -407,13 +407,18 @@
         <div class="sect">Opponent</div>
         <div class="opp-list" id="oppList"></div>
         <label class="name-field hidden" id="nameField"><span class="sect" style="margin:16px 0 3px">Your name <span>shown to your friend</span></span><input id="nameIn" maxlength="16" placeholder="e.g. Sam" autocomplete="nickname"></label>
-        <div class="sect">Bot thinking time <span id="thinkNote">per move</span></div>
-        <div class="seg" id="segThink">
-          <button data-v="150">Quick<small>0.15 s</small></button><button data-v="500" class="on">Standard<small>0.5 s</small></button><button data-v="1500">Deep<small>1.5 s</small></button>
+        <div class="sect">Board</div>
+        <div class="seg" id="segBoard">
+          <button data-v="open" class="on">Open paper<small>dots go anywhere</small></button><button data-v="pins">11 pins<small>a one-minute game</small></button>
         </div>
         <div class="sect">Play as</div>
         <div class="seg" id="segSide">
           <button data-v="0" class="on">First</button><button data-v="r">Random</button><button data-v="1">Second</button>
+        </div>
+        <div id="openOnly">
+        <div class="sect">Bot thinking time <span id="thinkNote">per move</span></div>
+        <div class="seg" id="segThink">
+          <button data-v="150">Quick<small>0.15 s</small></button><button data-v="500" class="on">Standard<small>0.5 s</small></button><button data-v="1500">Deep<small>1.5 s</small></button>
         </div>
         <div class="sect">Points to win</div>
         <div class="seg" id="segTarget">
@@ -430,6 +435,7 @@
             <label class="field">Second player needs extra <input type="number" id="rKomi" min="0" max="50" value="0"></label>
           </div>
         </details>
+        </div>
       </div>
       <div class="play-foot">
         <button class="btn btn-primary btn-big" id="playBtn">Play</button>
@@ -1869,21 +1875,30 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
   const store = { get(k, d) { try { const v = localStorage.getItem('kwirn.' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem('kwirn.' + k, JSON.stringify(v)); } catch (e) { } } };
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const SET = Object.assign({ sound: true, evalBar: true, legal: true,  anim: reduced ? 0.5 : 1, theme: 'auto' }, store.get('settings', {}));
-  const CFG = Object.assign({ opp: 'oracle', think: 500, side: '0', target: 20, name: '' }, store.get('cfg', {}));
+  const CFG = Object.assign({ opp: 'juno', think: 500, side: '0', target: 20, name: '', board: 'open' }, store.get('cfg', {}));
   const saveSet = () => store.set('settings', SET), saveCfg = () => store.set('cfg', CFG);
 
   // ======================= bots =======================
+  // `pins` replaces the description on pin boards, where the two strongest bots use the exact solver instead.
   const BOTS = {
-    pip: { name: 'Pip', level: 1, label: 'Beginner', desc: 'Grabs whatever scores most right now.', glyph: 'dot', g: ['#86dcae', '#2c9466'], timed: false },
-    marlow: { name: 'Marlow', level: 2, label: 'Casual', desc: 'Looks a move ahead and loves safe shapes.', glyph: 'line', g: ['#ffd77f', '#d8901a'], timed: false },
-    vesper: { name: 'Vesper', level: 3, label: 'Strong', desc: 'Plays out thousands of possible futures.', glyph: 'tri', g: ['#c9b0ff', '#6f49d8'], timed: true },
-    oracle: { name: 'Oracle', level: 4, label: 'Master', desc: 'Tree search with a learned evaluator.', glyph: 'net', g: ['#ff9d86', '#c63d22'], timed: true }
+    pip: { name: 'Pip', level: 1, label: 'Beginner', desc: 'Takes the most points on offer, every time.', glyph: 'dot' },
+    juno: { name: 'Juno', level: 2, label: 'Easy', desc: 'Likes safe shapes, but plays carelessly.', glyph: 'bend' },
+    marlow: { name: 'Marlow', level: 3, label: 'Steady', desc: 'Checks your best reply before every move.', glyph: 'line' },
+    vesper: { name: 'Vesper', level: 4, label: 'Strong', desc: 'Plays each idea ten moves forward, then picks.', pins: 'Reads exactly three moves ahead.', glyph: 'tri', timed: true },
+    oracle: { name: 'Oracle', level: 5, label: 'Master', desc: 'Searches a tree of moves and judges each ending.', pins: 'Reads to the last pin. A draw is the best you can do.', glyph: 'net', timed: true }
   };
   function makeBot(key) {
     if (key === 'pip') return DL.BOTS.greedy;
+    if (key === 'juno') return DL.BOTS.instinct;
     if (key === 'marlow') return DL.BOTS.tuned;
-    if (key === 'vesper') return DL.SEARCH.makeMCA('Vesper', {});
-    return DL.SEARCH.makeUCT('Oracle', { leaf: 'value', D: 3, c: 0.3, widen: 2.5, K: 16, exact: 'root', fast: { random: 4, attack: 10, defend: 4 } });
+    const open = key === 'vesper' ? DL.SEARCH.makeMCA('Vesper', {})
+      : DL.SEARCH.makeUCT('Oracle', { leaf: 'value', D: 3, c: 0.3, widen: 2.5, K: 16, exact: 'root', fast: { random: 4, attack: 10, defend: 4 } });
+    let sv = null, id = '';
+    return { move(s, rng, ms) {
+      const pins = s.rules.pins; if (!pins || pins.length > DL.PINS.MAXP) return open.move(s, rng, ms);
+      if (id !== JSON.stringify(pins)) { id = JSON.stringify(pins); sv = DL.PINS.solver(DL.PINS.board(pins)); }
+      const p = DL.PINS.fromState(sv.B, s); return DL.PINS.toMove(sv.B, s, key === 'vesper' ? sv.shallow(p, 3, rng) : sv.perfect(p, rng));
+    } };
   }
   function workerMain() {
     const cache = {};
@@ -2002,6 +2017,12 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
   const toPx = p => ({ x: (PAD + p.x * (1 - 2 * PAD)) * cv.width, y: (PAD + p.y * (1 - 2 * PAD)) * cv.height });
   const toN = q => ({ x: (q.x / cv.width - PAD) / (1 - 2 * PAD), y: (q.y / cv.height - PAD) / (1 - 2 * PAD) });
   const dpr = () => cv.width / Math.max(1, cv.getBoundingClientRect().width);
+  // on a pin board every spot means the nearest free pin
+  function snap(P) {
+    if (!S || !S.rules.pins) return P;
+    let best = P, bd = 0.09 * 0.09; for (const q of S.rules.pins) { const X = DL.PINS.xy(q), d = (X.x - P.x) ** 2 + (X.y - P.y) ** 2; if (d < bd && !S.dots.some((o, i) => !o.dead && i !== pend && o.x === X.x && o.y === X.y)) { bd = d; best = X; } }
+    return best;
+  }
   function evPx(e) { const r = cv.getBoundingClientRect(), k = cv.width / r.width; return { x: (e.clientX - r.left) * k, y: (e.clientY - r.top) * k }; }
   function dotAt(st, px, owner) {
     const R = 20 * dpr(); let best = -1, bd = R * R;
@@ -2144,6 +2165,12 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
     ctx.strokeStyle = C.edge; ctx.lineWidth = 1.6 * u; ctx.strokeRect(c0.x, c0.y, span, span);
 
     const live = view === null;
+    if (R.rules.pins) for (const q of R.rules.pins) { // free pins: a plotted cross in a ring
+      const X = DL.PINS.xy(q); if (R.dots.some(d => !d.dead && d.x === X.x && d.y === X.y)) continue;
+      const P = toPx(X), open = DL.canPlace(R, X); ctx.globalAlpha = open ? 0.85 : 0.25; ctx.strokeStyle = C.dark; ctx.lineWidth = 1.5 * u;
+      ctx.beginPath(); ctx.moveTo(P.x - 9 * u, P.y); ctx.lineTo(P.x + 9 * u, P.y); ctx.moveTo(P.x, P.y - 9 * u); ctx.lineTo(P.x, P.y + 9 * u); ctx.stroke();
+      ctx.fillStyle = C.paper; circle(P, 4.6 * u); ctx.fill(); ctx.stroke(); ctx.globalAlpha = 1;
+    }
     // polygons
     R.tris.forEach((t, k) => {
       if (t.dead) return;
@@ -2275,7 +2302,7 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
     }
     if (live && aim >= 0) { const P = toPx(R.dots[aim]); ctx.strokeStyle = C.dark; ctx.lineWidth = 2.6 * u; circle(P, 12.4 * u); ctx.stroke(); }
     if (live && phase === 'connect' && hover && hover.mouse && hover.own < 0 && !pv && hover.relocOk) {
-      ctx.globalAlpha = 0.22; ctx.fillStyle = ink(R.turn); circle(hover.px, 6.4 * u); ctx.fill(); ctx.globalAlpha = 1;
+      ctx.globalAlpha = 0.22; ctx.fillStyle = ink(R.turn); circle(toPx(snap(toN(hover.px))), 6.4 * u); ctx.fill(); ctx.globalAlpha = 1;
     }
     // confetti
     if (confetti.length) {
@@ -2305,6 +2332,7 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
       g = `<text x="20" y="25.5" text-anchor="middle" font-family="Bricolage Grotesque, IBM Plex Sans, sans-serif" font-weight="700" font-size="${t.length > 2 ? 13 : 16}" letter-spacing="-.5" fill="${c}">${t}</text>`;
     } else g = {
       dot: `<circle cx="20" cy="20" r="5.5" fill="${c}"/>`,
+      bend: `<path d="M9.5 27L17 13L30.5 24" fill="none" stroke="${c}" stroke-width="2.6" stroke-linejoin="round"/><circle cx="9.5" cy="27" r="3.7" fill="${c}"/><circle cx="17" cy="13" r="3.7" fill="${c}"/><circle cx="30.5" cy="24" r="3.7" fill="${c}"/>`,
       line: `<path d="M11 28L29 12" stroke="${c}" stroke-width="2.6" stroke-linecap="round"/><circle cx="11" cy="28" r="4" fill="${c}"/><circle cx="29" cy="12" r="4" fill="${c}"/>`,
       tri: `<path d="M20 9.5L30.5 28.5H9.5z" fill="${c}" fill-opacity=".14" stroke="${c}" stroke-width="3.4" stroke-linejoin="round"/><circle cx="20" cy="9.5" r="3.4" fill="${c}"/><circle cx="30.5" cy="28.5" r="3.4" fill="${c}"/><circle cx="9.5" cy="28.5" r="3.4" fill="${c}"/>`,
       net: `<path d="M20 7.5l11 6.3v12.4L20 32.5 9 26.2V13.8z" fill="${c}" fill-opacity=".14" stroke="${c}" stroke-width="3" stroke-linejoin="round"/><path d="M9 13.8L31 26.2M31 13.8L9 26.2" stroke="${c}" stroke-width="1.6"/><circle cx="20" cy="20" r="3" fill="${c}"/>`
@@ -2335,7 +2363,7 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
       const el = barEl(q); if (!el.querySelector('[data-num]')) continue;
       const t = targetOf(R, q), ta = el.querySelector('[data-tally]');
       el.querySelector('[data-num]').textContent = disp[q];
-      el.querySelector('[data-of]').textContent = '/' + t;
+      el.querySelector('[data-of]').textContent = R.rules.pins ? '' : '/' + t;
       if (t <= 40) {
         if (ta.children.length !== t) ta.innerHTML = '<i></i>'.repeat(t);
         [...ta.children].forEach((x, i) => x.classList.toggle('f', i < disp[q]));
@@ -2388,7 +2416,7 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
     g.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><rect width="${W}" height="${H}" fill="${uiCol(1 - bottom)}" opacity=".1"/><path d="${area}" fill="${uiCol(bottom)}" opacity=".22"/><path d="${ln}" fill="none" stroke="${uiCol(bottom)}" stroke-width="1.6" vector-effect="non-scaling-stroke"/><line x1="0" x2="${W}" y1="${H / 2}" y2="${H / 2}" stroke="currentColor" opacity=".18" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"/>${hist.length ? `<line x1="${x}" x2="${x}" y1="0" y2="${H}" stroke="var(--text)" opacity=".55" stroke-width="1.5" vector-effect="non-scaling-stroke"/>` : ''}</svg>`;
   }
   function updateEval() {
-    const bar = $('evalbar'); bar.classList.toggle('hidden', !SET.evalBar);
+    const pins = !!(S && S.rules.pins), bar = $('evalbar'); bar.classList.toggle('hidden', !SET.evalBar || pins); $('graph').hidden = pins; // the win-chance estimate was trained on open paper
     const v = evals[Math.min(pos(), evals.length - 1)] ?? 0.5;
     bar.style.background = uiCol(1 - bottom); $('evalFill').style.background = uiCol(bottom);
     $('evalFill').style.height = (100 * v).toFixed(1) + '%';
@@ -2449,7 +2477,10 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
   }
 
   // ======================= game flow =======================
+  // pin boards always use the standard rules, because that is what the solver solves
+  const pinRules = pins => ({ target: 999, maxTurns: 400, pins });
   function readRules() {
+    if (CFG.board === 'pins') return pinRules(DL.PINS.scatter(11, Math.random));
     return { target: CFG.target, maxTurns: 400, komi: Math.max(0, +$('rKomi').value || 0), noPlaceInTri: $('rNoTri').value, triBonus: $('rBonus').value, wetInk: $('rWet').value === 'off' ? false : 'block', shapes: $('rShapes').value, maxLoop: +$('rLoop').value };
   }
   function resetBoard(rules) {
@@ -2477,6 +2508,7 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
     $('welcome').classList.toggle('hide', !attract || !!NET.card);
     if (!attract) { $('lanCard').classList.add('hide'); NET.card = null; setTab('game'); if (!opts.quiet) SFX.start(); }
     lastGame = { rules, watch: !!opts.watch, seat: bottom };
+    layout(); if (!attract && innerWidth < 1000) scrollTo({ top: 0, behavior: 'instant' }); // the Play button sits below the board on a phone
     advance(); updateUI();
   }
   let lastGame = null;
@@ -2570,6 +2602,7 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
   function placeReason(st, P) {
     if (!(P.x >= 0 && P.x <= 1 && P.y >= 0 && P.y <= 1)) return 'Stay on the paper.';
     if (st.rules.noPlaceInTri !== 'off' && DL.insideAnyTri(st, P)) return 'You can’t place a dot inside a closed shape.';
+    if (st.rules.pins) return 'Dots go on the pins.';
     return 'Too close to another dot.';
   }
 
@@ -2578,7 +2611,7 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
   // places the new dot and draws the line in one move.
   let aim = -1;
   function aimAt(Q, a) {
-    if (!DL.canPlace(S, Q)) return null;
+    Q = snap(Q); if (!DL.canPlace(S, Q)) return null;
     if (a < 0) {
       // every line from this spot to one of your dots that would score, best first
       const lines = [];
@@ -2635,7 +2668,7 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
   function pushPending(P) { S.dots.push({ x: P.x, y: P.y, owner: S.turn, dead: false }); S.adj.push(new Set()); pend = S.dots.length - 1; LP = DL.legalPairs(S, S.turn, S.rules.mustUseNewDot ? pend : -1); }
   function dropPending() { if (pend < 0) return; S.dots.pop(); S.adj.pop(); pend = -1; LP = []; sel = -1; AN.dot.delete(S.dots.length); }
   function tryPlace(px) {
-    const P = toN(px);
+    const P = snap(toN(px));
     if (!DL.canPlace(S, P)) { SFX.illegal(); toast(placeReason(S, P), { bad: true }); coach('info', placeReason(S, P), true); return; }
     pushPending(P);
     AN.dot.set(pend, { t0: performance.now(), dur: D(320) }); fx({ type: 'ring', x: P.x, y: P.y, color: ink(S.turn), t0: performance.now(), dur: D(500) || 1, r1: 20 });
@@ -2644,7 +2677,7 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
     phase = 'connect'; sel = -1; hint = null; updateUI();
   }
   function relocate(px) {
-    const P = toN(px), old = S.dots[pend];
+    const P = snap(toN(px)), old = S.dots[pend];
     S.dots.pop(); S.adj.pop(); const ok = DL.canPlace(S, P); S.dots.push(old); S.adj.push(new Set());
     if (!ok) return false;
     dropPending(); pushPending(P);
@@ -2677,7 +2710,7 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
         hover.snap = aimAt(P, aim); hover.ok = !!hover.snap;
         hover.inside = !DL.canPlace(S, P) && S.rules.noPlaceInTri !== 'off' ? shapeAt(S, P) : null;
       }
-      else { hover.own = dotAt(R, px, S.turn); if (hover.own < 0) { const P = toN(px), old = S.dots[pend]; S.dots.pop(); S.adj.pop(); hover.relocOk = DL.canPlace(S, P); S.dots.push(old); S.adj.push(new Set()); } }
+      else { hover.own = dotAt(R, px, S.turn); if (hover.own < 0) { const P = snap(toN(px)), old = S.dots[pend]; S.dots.pop(); S.adj.pop(); hover.relocOk = DL.canPlace(S, P); S.dots.push(old); S.adj.push(new Set()); } }
     }
     if (down && Math.hypot(px.x - down.px.x, px.y - down.px.y) > 7 * dpr()) down.moved = true;
     dirty = true; updateCursor();
@@ -2745,7 +2778,7 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
     let title, mc = 'var(--accent)';
     if (w === 'draw') { title = 'Draw'; mc = 'var(--muted)'; }
     else { title = youIdx >= 0 && w === youIdx ? 'You won' : `${nameOf(w)} won`; mc = uiCol(w); }
-    const how = S.full ? 'no room left for another dot' : w === 'draw' ? 'turn limit reached' : S.resigned != null ? `${nameOf(S.resigned)} resigned` : `first to ${targetOf(S, w)} points`;
+    const how = S.full ? (S.rules.pins ? 'every pin is used' : 'no room left for another dot') : w === 'draw' ? 'turn limit reached' : S.resigned != null ? `${nameOf(S.resigned)} resigned` : `first to ${targetOf(S, w)} points`;
     $('endBack').querySelector('.modal').style.setProperty('--mc', mc);
     $('mTrophy').innerHTML = w === 'draw' ? I.handshake : I.trophy;
     $('mKicker').textContent = (NET.active ? 'Network game' : players.every(p => p.kind === 'bot') ? 'Bot match' : CFG.opp === 'friend' ? 'Pass and play' : 'Versus ' + nameOf(players.findIndex(p => p.kind === 'bot'))) + ' · final';
@@ -2763,7 +2796,10 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
   function closeModal() { $('endBack').classList.remove('show'); }
   $('mClose').onclick = closeModal;
   $('endBack').addEventListener('click', e => { if (e.target === $('endBack')) closeModal(); });
-  $('mRematch').onclick = () => { if (NET.active) { netPost('/api/rematch', { game: NET.game }); return; } if (!lastGame) return; if (lastGame.watch) startGame({ watch: true, rules: lastGame.rules }); else if (CFG.opp === 'friend') startGame({ rules: lastGame.rules }); else startGame({ rules: lastGame.rules, seat: 1 - lastGame.seat }); };
+  $('mRematch').onclick = () => { if (NET.active) { netPost('/api/rematch', { game: NET.game }); return; } if (!lastGame) return;
+    const rules = lastGame.rules.pins ? pinRules(DL.PINS.scatter(lastGame.rules.pins.length, Math.random)) : lastGame.rules; // fresh pins every time
+    startGame(lastGame.watch ? { watch: true, rules } : CFG.opp === 'friend' ? { rules } : { rules, seat: 1 - lastGame.seat });
+  };
   $('mReview').onclick = () => { closeModal(); setTab('game'); goTo(0); };
   $('mNew').onclick = () => { closeModal(); setTab('play'); };
 
@@ -2776,15 +2812,15 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
   document.querySelectorAll('.tab').forEach(b => b.onclick = () => setTab(b.dataset.tab));
   function renderOpps() {
     const list = Object.keys(BOTS).map(k => {
-      const b = BOTS[k], pips = [1, 2, 3, 4].map(i => `<i class="${i <= b.level ? 'f' : ''}"></i>`).join('') + `<span>${b.label}</span>`;
-      return `<button class="opp${CFG.opp === k ? ' on' : ''}" data-k="${k}"><div class="avatar">${avatarSVG({ kind: 'bot', bot: k }, 1, 'var(--ink-b)')}</div><div class="oi"><div class="on1">${b.name} <span class="pips" title="${b.label}">${pips}</span></div><div class="od">${b.desc}</div></div><div class="chk"></div></button>`;
+      const b = BOTS[k], pips = [1, 2, 3, 4, 5].map(i => `<i class="${i <= b.level ? 'f' : ''}"></i>`).join('') + `<span>${b.label}</span>`;
+      return `<button class="opp${CFG.opp === k ? ' on' : ''}" data-k="${k}"><div class="avatar">${avatarSVG({ kind: 'bot', bot: k }, 1, 'var(--ink-b)')}</div><div class="oi"><div class="on1">${b.name} <span class="pips" title="${b.label}">${pips}</span></div><div class="od">${CFG.board === 'pins' && b.pins || b.desc}</div></div><div class="chk"></div></button>`;
     });
     list.push(`<button class="opp${CFG.opp === 'friend' ? ' on' : ''}" data-k="friend"><div class="avatar">${avatarSVG({ kind: 'human', name: 'Player 2' }, 0, 'var(--ink-a)')}</div><div class="oi"><div class="on1">Pass and play</div><div class="od">Two players on one device</div></div><div class="chk"></div></button>`);
     const lanAv = `<svg viewBox="0 0 40 40"><rect width="40" height="40" fill="var(--paper)"/><path d="M0 10H40M0 20H40M0 30H40M10 0V40M20 0V40M30 0V40" stroke="var(--grid)" stroke-width="1"/><g transform="translate(8 8)" color="var(--ink-a)">${I.wifi}</g></svg>`.replace('<svg viewBox="0 0 24 24"', '<svg width="24" height="24" viewBox="0 0 24 24"');
     list.push(`<button class="opp${CFG.opp === 'lan' ? ' on' : ''}${NET.avail ? '' : ' off'}" data-k="lan"><div class="avatar">${lanAv}</div><div class="oi"><div class="on1">${netPublic() ? 'Play a friend' : 'Friend on your network'} <span class="net-dot${NET.avail ? ' live' : ''}" title="${NET.avail ? 'LAN server connected' : 'LAN server not running'}"></span></div><div class="od">${NET.avail ? (netPublic() ? 'Send them a link to play online' : 'Send a link to someone on the same Wi-Fi') : 'Open the game through Kwirn LAN.bat to turn on'}</div></div><div class="chk"></div></button>`);
     $('oppList').innerHTML = list.join('');
     $('oppList').querySelectorAll('.opp').forEach(el => el.onclick = () => { CFG.opp = el.dataset.k; saveCfg(); renderOpps(); });
-    const lan = CFG.opp === 'lan';
+    const lan = CFG.opp === 'lan'; $('openOnly').hidden = CFG.board === 'pins';
     const timed = !lan && CFG.opp !== 'friend' && BOTS[CFG.opp] && BOTS[CFG.opp].timed;
     $('segThink').classList.toggle('dis', !timed); $('thinkNote').textContent = timed ? 'per move' : CFG.opp === 'friend' || lan ? 'not used' : 'instant bot';
     $('segSide').classList.toggle('dis', CFG.opp === 'friend');
@@ -2799,6 +2835,7 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
     el.querySelectorAll('button').forEach(b => b.onclick = () => { set(b.dataset.v); paint(); });
     paint();
   }
+  bindSeg('segBoard', () => CFG.board, v => { CFG.board = v; saveCfg(); renderOpps(); });
   bindSeg('segThink', () => CFG.think, v => { CFG.think = +v; saveCfg(); });
   bindSeg('segSide', () => CFG.side, v => { CFG.side = v; saveCfg(); });
   bindSeg('segTarget', () => CFG.target, v => { CFG.target = +v; saveCfg(); });
@@ -3045,7 +3082,7 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
   // ======================= layout =======================
   function layout() {
     const wide = innerWidth >= 1000;
-    const evalW = SET.evalBar ? (innerWidth <= 640 ? 18 : 22) : 0;
+    const evalW = SET.evalBar && !(S && S.rules.pins) ? (innerWidth <= 640 ? 18 : 22) : 0;
     const availW = (wide ? $('playArea').clientWidth : document.documentElement.clientWidth - 32) - evalW;
     const availH = innerHeight - 56 - 2 * 60 - 44;
     let bs = wide ? Math.min(availW, availH) : Math.min(availW, Math.max(320, innerHeight - 56 - 2 * 60 - 24));
