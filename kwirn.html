@@ -521,6 +521,8 @@
 //                    removeAll = every dot inside (either colour) is removed.
 //   triBonus       - 'off' | 'once' | 'chain'   closing a triangle gives an extra move
 //                    (once = the extra move can't earn another, chain = it can)
+//   maxLoop        - 0 = off (default). Otherwise a line may not close a loop bigger than this share of the paper.
+//   pins           - null (open paper) or [[x, y], ...] in 0..1000: dots may only go on these pins
 (function (root) {
   'use strict';
   const EPS = 1e-12;
@@ -561,7 +563,7 @@
 
   // ---------- state ----------
   function newGame(rules) {
-    rules = Object.assign({ target: 20, komi: 0, maxTurns: 200, minDist: 0.012, mustUseNewDot: false, noPlaceInTri: 'removeAll', triBonus: 'off', wetInk: 'block', shapes: 'any' }, rules || {});
+    rules = Object.assign({ target: 20, komi: 0, maxTurns: 200, minDist: 0.012, mustUseNewDot: false, noPlaceInTri: 'removeAll', triBonus: 'off', wetInk: 'block', shapes: 'any', maxLoop: 0, pins: null }, rules || {});
     return { rules, dots: [], edges: [], adj: [], edgeIdx: new Map(), tris: [], scores: [0, 0], turn: 0, bonus: false, turnNo: 0, winner: null, ver: ++GVER, lp: [-1, -1], mit: 0 };
   }
   const key = (i, j) => i < j ? i * 65536 + j : j * 65536 + i;
@@ -572,26 +574,32 @@
   }
   function canPlace(s, P) {
     if (!(P.x >= 0 && P.x <= 1 && P.y >= 0 && P.y <= 1)) return false;
+    if (s.rules.pins && !s.rules.pins.some(q => q[0] / 1000 === P.x && q[1] / 1000 === P.y)) return false;
     const m2 = s.rules.minDist * s.rules.minDist;
     for (const d of s.dots) { if (d.dead) continue; const dx = d.x - P.x, dy = d.y - P.y; if (dx * dx + dy * dy < m2) return false; }
     if (s.rules.noPlaceInTri !== 'off' && insideAnyTri(s, P)) return false;
     return true;
   }
-  // Live edges packed into typed arrays, rebuilt lazily after each apply/undo (hot path for every bot).
+  // Live edges packed into typed arrays, one copy per player, rebuilt lazily after each apply/undo (hot path for
+  // every bot). Lines this player may not cross come first, so an illegal segment is usually rejected at once.
   let GVER = 1;
-  function edgeCache(s) {
-    if (s._ec && s._ec.ver === s.ver && s._ec.ne === s.edges.length) return s._ec;
-    const E = s.edges, m = E.length;
-    const c = s._ec && s._ec.cap >= m ? s._ec : { cap: Math.max(64, m * 2), co: null, ia: null, ib: null, fl: null };
-    if (!c.co || c.co.length < c.cap * 4) { c.co = new Float64Array(c.cap * 4); c.ia = new Int32Array(c.cap); c.ib = new Int32Array(c.cap); c.fl = new Int32Array(c.cap); c.t = new Int32Array(c.cap); }
+  function edgeCache(s, p) {
+    const all = s._ec || (s._ec = [null, null]), E = s.edges, m = E.length; let c = all[p];
+    if (c && c.ver === s.ver && c.ne === m) return c;
+    if (!c || c.cap < m) { const cap = Math.max(64, m * 2); c = all[p] = { cap, co: new Float64Array(cap * 4), ia: new Int32Array(cap), ib: new Int32Array(cap) }; }
+    const wet = s.rules.wetInk === 'block' ? 2 : s.rules.wetInk ? 1 : 0, last = s.lp ? s.lp[p] : -1;
     let n = 0;
-    for (let k = 0; k < m; k++) {
-      const e = E[k]; if (e.dead) continue;
-      const A = s.dots[e.a], B = s.dots[e.b];
-      c.co[4 * n] = A.x; c.co[4 * n + 1] = A.y; c.co[4 * n + 2] = B.x; c.co[4 * n + 3] = B.y;
-      c.ia[n] = e.a; c.ib[n] = e.b; c.fl[n] = e.owner | (e.prot ? 2 : 0); c.t[n] = e.t || 0; n++;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let k = 0; k < m; k++) {
+        const e = E[k]; if (e.dead) continue;
+        const fresh = wet && (e.t || 0) > last, block = e.owner === p || e.prot || (wet === 2 && fresh);
+        if (block !== (pass === 0) || (pass && fresh)) continue; // non-blocking wet ink can be crossed but scores nothing
+        const A = s.dots[e.a], B = s.dots[e.b], o = 4 * n;
+        c.co[o] = A.x; c.co[o + 1] = A.y; c.co[o + 2] = B.x; c.co[o + 3] = B.y; c.ia[n] = e.a; c.ib[n] = e.b; n++;
+      }
+      if (!pass) c.nb = n;
     }
-    c.n = n; c.ver = s.ver; c.ne = m; s._ec = c;
+    c.n = n; c.ver = s.ver; c.ne = m;
     return c;
   }
   function hitN(ax, ay, bx, by, cx, cy, dx, dy) {
@@ -604,23 +612,41 @@
       return segHit({ x: ax, y: ay }, { x: bx, y: by }, { x: cx, y: cy }, { x: dx, y: dy });
     return false;
   }
+  // points for joining A and B, or -1 if the line is not allowed
   function evalSeg(s, p, A, B, ia, ib) {
-    const c = edgeCache(s), co = c.co, n = c.n, ax = A.x, ay = A.y, bx = B.x, by = B.y;
-    const wet = s.rules.wetInk === 'block' ? 2 : s.rules.wetInk ? 1 : 0, lastMine = s.lp ? s.lp[p] : -1;
+    const c = edgeCache(s, p), co = c.co, I = c.ia, J = c.ib, n = c.n, nb = c.nb, ax = A.x, ay = A.y, bx = B.x, by = B.y;
     let pts = 0;
     for (let k = 0; k < n; k++) {
-      const ea = c.ia[k], eb = c.ib[k];
+      const ea = I[k], eb = J[k];
       if (ea === ia || eb === ia || ea === ib || eb === ib) continue;
       const o = 4 * k;
       if (!hitN(ax, ay, bx, by, co[o], co[o + 1], co[o + 2], co[o + 3])) continue;
-      const f = c.fl[k];
-      if ((f & 1) === p || (f & 2)) return -1;
-      if (wet === 1 && c.t[k] > lastMine) continue; // wet ink: crossable, but scores nothing
-      if (wet === 2 && c.t[k] > lastMine) return -1;  // wet ink (blocking variant)
-      pts++;
+      if (k >= nb) { pts++; continue; }
+      if (k) { // the line that blocked this segment often blocks the next one too: move it up
+        const q = k >> 1, r = 4 * q; I[k] = I[q]; I[q] = ea; J[k] = J[q]; J[q] = eb;
+        for (let z = 0; z < 4; z++) { const t = co[o + z]; co[o + z] = co[r + z]; co[r + z] = t; }
+      }
+      return -1;
     }
     if (s.rules.grace && s.turnNo < s.rules.grace) return 0;
     return pts;
+  }
+  // the same score, but only if the line is legal and beats `best`: counts crossings before looking for blockers
+  function beats(s, p, A, B, ia, ib, best) {
+    const c = edgeCache(s, p), co = c.co, I = c.ia, J = c.ib, n = c.n, nb = c.nb, ax = A.x, ay = A.y, bx = B.x, by = B.y;
+    if (n - nb <= best) return -1;
+    let pts = 0;
+    for (let k = nb; k < n; k++) {
+      if (pts + n - k <= best) return -1;
+      const ea = I[k], eb = J[k], o = 4 * k;
+      if (ea !== ia && eb !== ia && ea !== ib && eb !== ib && hitN(ax, ay, bx, by, co[o], co[o + 1], co[o + 2], co[o + 3])) pts++;
+    }
+    if (pts <= best) return -1;
+    for (let k = 0; k < nb; k++) {
+      const ea = I[k], eb = J[k], o = 4 * k;
+      if (ea !== ia && eb !== ia && ea !== ib && eb !== ib && hitN(ax, ay, bx, by, co[o], co[o + 1], co[o + 2], co[o + 3])) return -1;
+    }
+    return s.rules.grace && s.turnNo < s.rules.grace ? -1 : pts;
   }
   function legalPairs(s, p, onlyWith) {
     const mine = dotsOf(s, p), out = [];
@@ -629,10 +655,12 @@
       if (onlyWith >= 0 && i !== onlyWith && j !== onlyWith) continue;
       const ex = s.edgeIdx.get(key(i, j)); if (ex !== undefined && !s.edges[ex].dead) continue;
       const pts = evalSeg(s, p, s.dots[i], s.dots[j], i, j);
-      if (pts >= 0) out.push({ i, j, pts });
+      if (pts >= 0 && !(s.rules.maxLoop && tooBig(s, i, j))) out.push({ i, j, pts });
     }
     return out;
   }
+  // optional net limit: would joining i and j close a loop bigger than rules.maxLoop?
+  function tooBig(s, i, j) { const v = bfsPath(s, i, j); return !!v && shapeArea(s, { v }) > s.rules.maxLoop; }
   function edgeOf(s, i, j) { const k = s.edgeIdx.get(key(i, j)); return k === undefined ? null : s.edges[k]; }
 
   // ---------- enclosed shapes ----------
@@ -661,6 +689,27 @@
       for (const y of s.adj[x]) if (!prev.has(y)) { prev.set(y, x); q.push(y); }
     }
     return null;
+  }
+  // pin boards: of the loops with fewest lines, take the smallest (open paper keeps the first one found)
+  function smallestLoop(s, i, j) {
+    const dist = new Map([[j, 0]]), q = [j]; for (let h = 0; h < q.length; h++) for (const y of s.adj[q[h]]) if (!dist.has(y)) { dist.set(y, dist.get(q[h]) + 1); q.push(y); }
+    if (!dist.has(i)) return null;
+    let best = null, ba = Infinity; const path = [i];
+    (function walk(x) {
+      if (x === j) { const a = shapeArea(s, { v: path }); if (a < ba) { ba = a; best = path.slice(); } return; }
+      for (const y of s.adj[x]) if (dist.get(y) === dist.get(x) - 1) { path.push(y); walk(y); path.pop(); }
+    })(i);
+    return best;
+  }
+  // Is there anywhere left to put a dot? Loops can cover the whole sheet, so this is asked after each one closes.
+  // Open paper is checked on a fixed 200 x 200 lattice, so two browsers in a network game always agree.
+  function roomLeft(s) {
+    if (s.rules.pins) return s.rules.pins.some(q => canPlace(s, { x: q[0] / 1000, y: q[1] / 1000 }));
+    if (s.rules.noPlaceInTri === 'off') return true;
+    let a = 0; for (const t of s.tris) if (!t.dead) a += shapeArea(s, t);
+    if (a < 0.95) return true;
+    for (let i = 0; i < 200; i++) for (let j = 0; j < 200; j++) if (canPlace(s, { x: (i + 0.5) / 200, y: (j + 0.5) / 200 })) return true;
+    return false;
   }
   // a line is protected when it lies on any closed loop of its owner's lines (i.e. it is not a bridge)
   function recomputeProt(s, owner, u) {
@@ -699,7 +748,7 @@
     if (mv.pair) {
       const i = Math.min(mv.pair[0], mv.pair[1]), j = Math.max(mv.pair[0], mv.pair[1]);
       const pts = evalSeg(s, p, s.dots[i], s.dots[j], i, j);
-      const cyc = (s.rules.shapes && s.rules.shapes !== 'tri') ? bfsPath(s, i, j) : null;
+      const cyc = (s.rules.shapes && s.rules.shapes !== 'tri') ? (s.rules.pins ? smallestLoop : bfsPath)(s, i, j) : null;
       const e = { a: i, b: j, owner: p, prot: false, dead: false, t: s.turnNo };
       u.prevIdx = s.edgeIdx.get(key(i, j));
       if (s.rules.cut && pts > 0) { // cutting rule: every opponent line you cross is removed
@@ -766,9 +815,14 @@
     if (u.tris && (tb === 'chain' || (tb === 'once' && !s.bonus))) { s.bonus = true; /* same player again */ }
     else if (pairTurns && !s.mit) { s.mit = 1; s.bonus = true; /* second move of a 2-move turn */ }
     else { s.turn = 1 - p; s.bonus = false; s.mit = 0; }
+    // no room for another dot: the game is over and the higher score wins
+    if (s.winner === null && (u.tris || s.rules.pins) && !roomLeft(s)) {
+      const d = s.scores[0] - s.scores[1] + s.rules.komi; s.winner = d > 0 ? 0 : d < 0 ? 1 : 'draw'; s.full = true; u.full = true;
+    }
     return u;
   }
   function undo(s, u) {
+    if (u.full) s.full = false;
     s.turn = u.prevTurn; s.bonus = u.prevBonus; s.turnNo--; s.winner = u.prevWinner; s.ver = ++GVER; s.lp[u.prevTurn] = u.prevLp; s.mit = u.prevMit;
     const p = s.turn;
     for (const ee of u.unprot) ee.prot = true;
@@ -805,6 +859,7 @@
   }
   function candidates(s, p, rng, o) {
     const C = [], push = P => { if (P && canPlace(s, P)) C.push(P); };
+    if (s.rules.pins) { for (const q of s.rules.pins) push({ x: q[0] / 1000, y: q[1] / 1000 }); return C; }
     for (let k = 0; k < o.random; k++) push({ x: 0.02 + rng() * 0.96, y: 0.02 + rng() * 0.96 });
     const mine = dotsOf(s, p), theirs = dotsOf(s, 1 - p);
     const targets = s.edges.filter(e => !e.dead && e.owner !== p && !e.prot);
@@ -862,7 +917,7 @@
         const pts = evalSeg(s, p, P, s.dots[d], -1, d);
         if (pts >= 0) { moves.push({ x: P.x, y: P.y, pair: [d, n], pts }); any = true; }
       }
-      if (existing.length && (ci++ < 5 || rng() < 0.08)) for (const ep of existing) moves.push({ x: P.x, y: P.y, pair: [ep.i, ep.j], pts: ep.pts });
+      if (existing.length && (s.rules.pins || ci++ < 5 || rng() < 0.08)) for (const ep of existing) moves.push({ x: P.x, y: P.y, pair: [ep.i, ep.j], pts: ep.pts });
       if (!any) moves.push({ x: P.x, y: P.y, pair: null, pts: 0 });
     }
     return moves;
@@ -886,10 +941,13 @@
     const p = s.turn;
     if (s.winner !== null) return 0;
     let best = 0;
-    if (!s.rules.mustUseNewDot) for (const ep of legalPairs(s, p, -1)) if (ep.pts > best) best = ep.pts;
+    const mine = dotsOf(s, p), D = s.dots;
+    if (!s.rules.mustUseNewDot) for (let x = 0; x < mine.length; x++) for (let y = x + 1; y < mine.length; y++) {
+      const i = mine[x], j = mine[y], v = beats(s, p, D[i], D[j], i, j, best);
+      if (v > best) { const ex = s.edgeIdx.get(key(i, j)); if (ex === undefined || s.edges[ex].dead) best = v; }
+    }
     const cands = candidates(s, p, rng, { random: o.random, attack: o.attack, defend: 0 });
-    const mine = dotsOf(s, p);
-    for (const P of cands) for (const d of mine) { const pts = evalSeg(s, p, P, s.dots[d], -1, d); if (pts > best) best = pts; }
+    for (const P of cands) for (const d of mine) { const v = beats(s, p, P, D[d], -1, d, best); if (v > best) best = v; }
     return best;
   }
   const encl = s => (s.rules.noPlaceInTri === 'capture' || s.rules.noPlaceInTri === 'removeAll') ? 15 : 0;
@@ -918,7 +976,7 @@
   BOTS.random = { name: 'Random', move(s, rng) {
     const p = s.turn;
     for (let tries = 0; tries < 800; tries++) {
-      const P = { x: rng(), y: rng() }; if (!canPlace(s, P)) continue;
+      const pin = s.rules.pins && s.rules.pins[(rng() * s.rules.pins.length) | 0], P = pin ? { x: pin[0] / 1000, y: pin[1] / 1000 } : { x: rng(), y: rng() }; if (!canPlace(s, P)) continue;
       const n = s.dots.length;
       s.dots.push({ x: P.x, y: P.y, owner: p, dead: false }); s.adj.push(new Set());
       const lp = legalPairs(s, p, s.rules.mustUseNewDot ? n : -1);
@@ -1103,7 +1161,7 @@
   BOTS.best = byRules('Monte Carlo', makeRollout, { mcK: 6, mcN: 6, mcD: 10 });
   BOTS.expert = byRules('Monte Carlo XL', makeRollout, { mcK: 8, mcN: 8, mcD: 16 });
 
-  const API = { _: { heur, shapeArea, inShape, shapeVerts, scoredMoves, bestReplyPts, rolloutEval, target, encl, triArea, inTri, tunedW, makeSmart }, newGame, apply, undo, evalSeg, legalPairs, dotsOf, canPlace, isLegal, insideAnyTri, inTri, BOTS, makeSmart, makeDeep, makeDeep2, makeRollout, makeHeuristic, mulberry32, segHit };
+  const API = { _: { heur, shapeArea, inShape, shapeVerts, scoredMoves, bestReplyPts, rolloutEval, target, encl, triArea, inTri, tunedW, makeSmart }, newGame, apply, undo, evalSeg, legalPairs, dotsOf, canPlace, isLegal, roomLeft, insideAnyTri, inTri, BOTS, makeSmart, makeDeep, makeDeep2, makeRollout, makeHeuristic, mulberry32, segHit };
   if (typeof module !== 'undefined' && module.exports) module.exports = API; else root.DL = API;
 })(typeof window !== 'undefined' ? window : globalThis);
 
@@ -1438,6 +1496,7 @@
   // Returns [{x, y, pair:[d, n], pts, key}] — one move per distinct (dot, crossing-set) class.
   function exactCandidates(s, p, opts) {
     opts = opts || {};
+    if (s.rules.pins) return []; // every pin is already a candidate
     const n = s.dots.length, live = s.edges.filter(e => !e.dead), out = [], seen = new Set();
     const wet = s.rules.wetInk, lastMine = s.lp ? s.lp[p] : -1;
     const blocks = e => e.owner === p || e.prot || (wet && e.owner !== p && e.t > lastMine);
@@ -1495,6 +1554,214 @@
   const API = { exactCandidates };
   DL.ABSTRACT = API;
   if (typeof module !== 'undefined' && module.exports) module.exports = DL;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+// Pin boards: Kwirn on a small fixed set of pins, solved exactly.
+// Same rules as open paper, except that a dot must go on a free pin and the game ends when the player
+// to move has no pin left. Highest score wins. With at most 11 pins every line is one of 55 pairs, so
+// positions fit in a few machine words and alpha-beta with a transposition table can search to the end.
+// Pins are integers in 0..1000 with no three in a line, so every geometric test here is exact.
+(function (root) {
+  'use strict';
+  const DL = root.DL;
+  const MAXP = 11;
+  const pop = x => { x -= (x >>> 1) & 0x55555555; x = (x & 0x33333333) + ((x >>> 2) & 0x33333333); return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24; };
+  const low = x => 31 - Math.clz32(x & -x);
+  const side = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+
+  function board(pins) {
+    const n = pins.length;
+    if (n > MAXP) throw new Error('at most ' + MAXP + ' pins');
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) for (let k = j + 1; k < n; k++) if (side(pins[i], pins[j], pins[k]) === 0) throw new Error('three pins in a line');
+    const id = new Int8Array(n * n).fill(-1), ea = [], eb = [];
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) { id[i * n + j] = id[j * n + i] = ea.length; ea.push(i); eb.push(j); }
+    const m = ea.length, xl = new Int32Array(m), xh = new Int32Array(m), ray = new Int32Array(m), area = new Float64Array(m), len = new Float64Array(m);
+    for (let e = 0; e < m; e++) {
+      const A = pins[ea[e]], B = pins[eb[e]];
+      len[e] = Math.hypot(A[0] - B[0], A[1] - B[1]);
+      for (let f = 0; f < m; f++) {
+        if (ea[f] === ea[e] || ea[f] === eb[e] || eb[f] === ea[e] || eb[f] === eb[e]) continue;
+        const C = pins[ea[f]], D = pins[eb[f]];
+        if ((side(A, B, C) > 0) !== (side(A, B, D) > 0) && (side(C, D, A) > 0) !== (side(C, D, B) > 0)) { if (f < 28) xl[e] |= 1 << f; else xh[e] |= 1 << (f - 28); }
+      }
+      // which pins have this line to their right: xor over a loop's lines gives the pins inside it
+      for (let k = 0; k < n; k++) {
+        const P = pins[k];
+        if ((A[1] > P[1]) !== (B[1] > P[1])) { const s = side(A, B, P) * (B[1] - A[1]); if (s > 0) ray[e] |= 1 << k; }
+      }
+    }
+    return { n, m, pins, id, ea, eb, xl, xh, ray, len, full: (1 << n) - 1 };
+  }
+
+  // Position: me/op = pins held by the player to move / the other one; ml,mh / ol,oh = their lines (28 + 27 bits);
+  // wet = the line just drawn (or -1); loops = [vertices, pins inside] for every live loop that has a pin inside.
+  const start = () => ({ me: 0, op: 0, ml: 0, mh: 0, ol: 0, oh: 0, wet: -1, loops: [] });
+
+  function solver(B, o) {
+    const { n, id, ea, eb, xl, xh, ray, full, pins } = B;
+    o = o || {};
+    const BITS = o.bits || 19, SIZE = 1 << BITS, MASK = SIZE - 1;
+    const tk1 = new Int32Array(SIZE), tk2 = new Int32Array(SIZE), tv = new Int8Array(SIZE), tf = new Int8Array(SIZE), tm = new Int16Array(SIZE);
+    const adj = new Int32Array(n), disc = new Int8Array(n), lo = new Int8Array(n);
+    const S = { nodes: 0, limit: Infinity };
+    const hasE = (l, h, e) => e < 28 ? (l >>> e) & 1 : (h >>> (e - 28)) & 1;
+
+    function buildAdj(l, h) { adj.fill(0); while (l) { const e = low(l); l &= l - 1; adj[ea[e]] |= 1 << eb[e]; adj[eb[e]] |= 1 << ea[e]; } while (h) { const e = low(h) + 28; h &= h - 1; adj[ea[e]] |= 1 << eb[e]; adj[eb[e]] |= 1 << ea[e]; } }
+    // lines on some closed loop = lines that are not bridges
+    let pl = 0, ph = 0, clock = 0;
+    function dfs(v, par) {
+      disc[v] = lo[v] = ++clock;
+      let a = adj[v];
+      while (a) {
+        const w = low(a); a &= a - 1;
+        if (w === par) continue;
+        if (disc[w]) { if (disc[w] < lo[v]) lo[v] = disc[w]; } else { dfs(w, v); if (lo[w] < lo[v]) lo[v] = lo[w]; }
+        if (lo[w] <= disc[v] || disc[w] < disc[v]) { const e = id[v * n + w]; if (e < 28) pl |= 1 << e; else ph |= 1 << (e - 28); }
+      }
+    }
+    function armour(l, h) {
+      pl = ph = 0; if (pop(l) + pop(h) < 3) return;
+      buildAdj(l, h); disc.fill(0); clock = 0;
+      for (let v = 0; v < n; v++) if (adj[v] && !disc[v]) dfs(v, -1);
+    }
+    // the loop closed by joining i and j: fewest lines, then smallest area
+    let bestA = 0, bestV = 0, bestR = 0;
+    function walk(v, j, dist, vs, rays, ar) {
+      if (v === j) { ar = Math.abs(ar + pins[j][0] * pins[walk.i][1] - pins[walk.i][0] * pins[j][1]); if (ar < bestA) { bestA = ar; bestV = vs; bestR = rays; } return; }
+      let a = adj[v];
+      while (a) { const w = low(a); a &= a - 1; if (dist[w] === dist[v] - 1) walk(w, j, dist, vs | (1 << w), rays ^ ray[id[v * n + w]], ar + pins[v][0] * pins[w][1] - pins[w][0] * pins[v][1]); }
+    }
+    const dist = new Int8Array(n);
+    function closes(l, h, i, j) { // is there already a path i..j? fills bestV (vertices) and bestR (pins inside)
+      buildAdj(l, h);
+      if (!adj[i] || !adj[j]) return false;
+      dist.fill(-1); dist[j] = 0; let fr = 1 << j, seen = fr, d = 0;
+      while (fr && !((seen >>> i) & 1)) { let nx = 0, f = fr; d++; while (f) { nx |= adj[low(f)]; f &= f - 1; } nx &= ~seen; f = nx; while (f) { dist[low(f)] = d; f &= f - 1; } seen |= nx; fr = nx; }
+      if (dist[i] < 0) return false;
+      bestA = Infinity; walk.i = i; walk(i, j, dist, 1 << i, ray[id[i * n + j]], 0);
+      bestR &= ~bestV & full; return true;
+    }
+    const covered = p => { let c = 0; for (const q of p.loops) c |= q[1]; return c; };
+
+    // every legal move as pin*64 + line + 1 (line 0 = no line possible); pts[] holds what each scores
+    function moves(p, out) {
+      const free = full & ~(p.me | p.op) & ~covered(p); out.length = 0; if (!free) return out;
+      armour(p.ol, p.oh);
+      let bl = p.ml | pl, bh = p.mh | ph; // lines that may not be crossed
+      if (p.wet >= 0) { if (p.wet < 28) bl |= p.ol & (1 << p.wet); else bh |= p.oh & (1 << (p.wet - 28)); }
+      const old = [];
+      let a = p.me; while (a) { const i = low(a); a &= a - 1; let b = a; while (b) { const j = low(b); b &= b - 1; const e = id[i * n + j]; if (hasE(p.ml, p.mh, e) || (xl[e] & bl) || (xh[e] & bh)) continue; old.push(e); } }
+      let f = free;
+      while (f) {
+        const k = low(f); f &= f - 1; let any = old.length > 0;
+        for (const e of old) out.push(k * 64 + e + 1);
+        let b = p.me; while (b) { const j = low(b); b &= b - 1; const e = id[k * n + j]; if ((xl[e] & bl) || (xh[e] & bh)) continue; out.push(k * 64 + e + 1); any = true; }
+        if (!any) out.push(k * 64);
+      }
+      return out;
+    }
+    const points = (p, mv) => { const e = (mv & 63) - 1; return e < 0 ? 0 : pop(xl[e] & p.ol) + pop(xh[e] & p.oh); };
+    // the position after a move, seen from the other player
+    function play(p, mv) {
+      const k = mv >> 6, e = (mv & 63) - 1;
+      let me = p.me | (1 << k), op = p.op, ml = p.ml, mh = p.mh, ol = p.ol, oh = p.oh, loops = p.loops;
+      if (e >= 0) {
+        const cl = closes(ml, mh, ea[e], eb[e]);
+        if (e < 28) ml |= 1 << e; else mh |= 1 << (e - 28);
+        if (cl) {
+          const kill = bestR & (me | op);
+          if (kill) {
+            me &= ~kill; op &= ~kill;
+            for (let q = 0; q < B.m; q++) if (((kill >>> ea[q]) & 1) || ((kill >>> eb[q]) & 1)) { if (q < 28) { ml &= ~(1 << q); ol &= ~(1 << q); } else { mh &= ~(1 << (q - 28)); oh &= ~(1 << (q - 28)); } }
+            loops = loops.filter(x => !(x[0] & kill));
+          }
+          if (bestR) loops = loops.concat([[bestV, bestR]]);
+        }
+      }
+      return { me: op, op: me, ml: ol, mh: oh, ol: ml, oh: mh, wet: e, loops };
+    }
+    const mix = (h, x) => { h = Math.imul(h ^ x, 0x9E3779B1); return h ^ (h >>> 15); };
+    let K1 = 0, K2 = 0;
+    function hash(p) {
+      let a = mix(0x1234567, p.me | (p.op << 11)), b = mix(0x7654321, p.op | (p.me << 11));
+      a = mix(mix(mix(mix(a, p.ml), p.mh), p.ol), p.oh); b = mix(mix(mix(mix(b, p.oh), p.ml), p.ol), p.mh);
+      // wet ink only matters while the line is crossable, but keeping it is always safe
+      a = mix(a, p.wet + 7); b = mix(b, p.wet + 99);
+      let c = 0, d = 0; for (const q of p.loops) { c = (c + mix(mix(q[0], 77), q[1])) | 0; d = (d + mix(mix(q[1], 1313), q[0])) | 0; }
+      K1 = mix(a, c); K2 = mix(b, d) | 1;
+    }
+    // best final margin (points still to come, mover minus other) inside the window (al, be)
+    const bufs = [];
+    function search(p, al, be, ply) {
+      if (++S.nodes > S.limit) throw S;
+      hash(p); const k1 = K1, k2 = K2, ix = k1 & MASK; let hm = -1;
+      if (tk1[ix] === k1 && tk2[ix] === k2) {
+        const v = tv[ix], f = tf[ix]; hm = tm[ix];
+        if (f === 1 || (f === 2 && v >= be) || (f === 3 && v <= al)) return v;
+      }
+      const ms = moves(p, bufs[ply] || (bufs[ply] = []));
+      if (!ms.length) return 0;
+      for (let q = 0; q < ms.length; q++) ms[q] += (ms[q] === hm ? 63 : points(p, ms[q])) * 1024;
+      ms.sort((x, y) => y - x);
+      let best = -128, bm = -1; const a0 = al;
+      for (let q = 0; q < ms.length; q++) {
+        const mv = ms[q] & 1023, pt = points(p, mv), c = play(p, mv);
+        const v = pt - search(c, pt - be, pt - al, ply + 1);
+        if (v > best) { best = v; bm = mv; if (v > al) al = v; if (al >= be) break; }
+      }
+      tk1[ix] = k1; tk2[ix] = k2; tv[ix] = best; tm[ix] = bm; tf[ix] = best >= be ? 2 : best <= a0 ? 3 : 1;
+      return best;
+    }
+    const value = p => search(p, -127, 127, 0);
+    // exact margin of every legal move, best first
+    function analyse(p) {
+      const out = moves(p, []).map(mv => { const pt = points(p, mv); return { mv, pts: pt, v: pt - search(play(p, mv), -127, 127, 1) }; });
+      return out.sort((a, b) => b.v - a.v || b.pts - a.pts);
+    }
+    return Object.assign(S, { B, moves: p => moves(p, []), points, play, value, analyse, search, covered, armoured: (l, h) => { armour(l, h); return [pl, ph]; } });
+  }
+
+  // ---------- bridge to the full engine ----------
+  const xy = q => ({ x: q[0] / 1000, y: q[1] / 1000 });
+  const pinAt = (pins, d) => { const X = Math.round(d.x * 1000), Y = Math.round(d.y * 1000); return pins.findIndex(q => q[0] === X && q[1] === Y); };
+  function fromState(B, s) {
+    const p = start(), t = s.turn, at = s.dots.map(d => pinAt(B.pins, d));
+    s.dots.forEach((d, i) => { if (!d.dead) { if (d.owner === t) p.me |= 1 << at[i]; else p.op |= 1 << at[i]; } });
+    s.edges.forEach(e => {
+      if (e.dead) return; const k = B.id[at[e.a] * B.n + at[e.b]], mine = e.owner === t;
+      if (k < 28) { if (mine) p.ml |= 1 << k; else p.ol |= 1 << k; } else if (mine) p.mh |= 1 << (k - 28); else p.oh |= 1 << (k - 28);
+      if (!mine && e.t > s.lp[t]) p.wet = k;
+    });
+    for (const q of s.tris) if (!q.dead) {
+      let vs = 0, ins = 0; for (const v of DL._.shapeVerts(q)) vs |= 1 << at[v];
+      B.pins.forEach((P, k) => { if (!((vs >>> k) & 1) && DL._.inShape(s, xy(P), q)) ins |= 1 << k; });
+      if (ins) p.loops.push([vs, ins]);
+    }
+    return p;
+  }
+  function toMove(B, s, mv) {
+    const k = mv >> 6, e = (mv & 63) - 1, n = s.dots.length;
+    const dot = pin => { if (pin === k) return n; for (let i = n - 1; i >= 0; i--) if (!s.dots[i].dead && pinAt(B.pins, s.dots[i]) === pin) return i; };
+    return Object.assign(xy(B.pins[k]), { pair: e < 0 ? null : [dot(B.ea[e]), dot(B.eb[e])] });
+  }
+  // a pleasant random board: well spread, and nothing close to three in a line
+  function scatter(n, rng) {
+    for (let gap = 1000 / Math.sqrt(n) * 0.78; ; gap *= 0.97) for (let t = 0; t < 40; t++) {
+      const P = [];
+      for (let q = 0; q < 300 && P.length < n; q++) {
+        const c = [60 + Math.floor(rng() * 881), 60 + Math.floor(rng() * 881)];
+        if (P.some(a => Math.hypot(a[0] - c[0], a[1] - c[1]) < gap)) continue;
+        let ok = true;
+        for (let i = 0; i < P.length && ok; i++) for (let j = i + 1; j < P.length && ok; j++) {
+          const L = [[P[i], P[j], c], [P[i], c, P[j]], [P[j], c, P[i]]];
+          for (const [a, b, x] of L) if (Math.abs(side(a, b, x)) / Math.hypot(a[0] - b[0], a[1] - b[1]) < 32) { ok = false; break; }
+        }
+        if (ok) P.push(c);
+      }
+      if (P.length === n) return P;
+    }
+  }
+  DL.PINS = { board, start, solver, fromState, toMove, scatter, pinAt, xy, MAXP };
 })(typeof window !== 'undefined' ? window : globalThis);
 
 DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728483105,0.08849578395307575,0.0784309855139046,0.136331436216218,0.11930672983077309,0.12876051364715344,0.10057104710849445,0.10886270479592872,1.3599467052669125,1.3924027590441403,0.01674597407050557,0.01701898581904148,0.9887527277911675,1.0129722231361025,0.014562497943871508,0.014713109023912103,0.4949201127304465,0,0.49798774001854007,0,0.5218387779498276,1.2846245791800124,1.3157241394436607],"sd":[0.27042232502600316,0.27029764939315915,0.0782631791287125,0.0786808670563186,0.1152536036630082,0.14683407365141973,0.11821193139342304,0.12621441532403593,0.1981786782662042,0.2100312310143702,1.054733625577144,1.0549333384535995,0.03895385958056808,0.040054632014298604,0.6442372079816102,0.6444092338906144,0.03230867652327657,0.03253106838321835,0.32604530183282826,1,0.49999595079291503,1,0.49952284009592596,1.0822613474676068,1.0864253413517109],"W1":[[-0.5055571389043505,0.16475446618386466,0.20372165473129128,-0.05853609006976394,0.041186013218586094,-0.09057322290715764,-0.44663713100080205,0.49536293425524053,0.5844050135944704,0.2648391585201797,0.04394064179404686,0.03620068217134508,-0.19779206445241673,-0.31117916605687057,-0.15370270954489573,0.2772297939223297,0.16402569661276736,0.0747622062686966,-0.038064533171010724,5.93506337e-316,0.3063938641599325,2.20555178e-315,-0.27485973993265345,-0.18087420382903716,0.079886874841992],[0.2919979274023527,0.7699691023060895,0.1868775962519934,0.10465724942937478,0.37681123201836303,0.03664798995785959,-0.8558432860786522,0.924071376902775,-0.23513507195749728,-0.5651006256567083,0.05558387666353391,-0.08474599328548439,0.24170469197397848,0.167481073562811,-0.1948407307063386,0.1142774851025844,-0.10341505164873578,-0.023030155956940544,0.12568235924919646,8.4884595e-316,0.10513266819880474,-2.4494378e-316,-0.38973180772750804,0.011876478681867473,0.04749346898208127],[0.014356197202818877,-0.0005110953306334935,0.04881711119555102,0.008675464646566768,-0.06162958114081405,-0.03194062504104077,0.02309904658788882,-0.03647710279048645,-0.04343607834665087,0.01640094159263261,-0.03208906669208119,0.06132714168215722,0.02234694523996467,0.00990024206432666,-0.00041397225083137864,0.03580531937031624,-0.016353758866631308,0.027480913249972254,0.033546505616043706,-2.55010086e-316,-0.0004473756652271293,-7.256302e-316,0.042471570866033835,-0.004850693698434027,0.06505399611287872],[-0.15725225753126984,-0.1996785780535575,0.27403560434005475,-0.5701385680827274,0.00563308963648469,-0.016332409315378868,-0.3344403721737072,-0.3423070209682605,0.1298307180020191,-0.17667067740092102,0.33761473603472164,-0.26381619171544957,-0.043703346800776,0.33049852442370264,-0.2054971220645372,0.09030726084162818,-0.5151202865433143,0.009898633386984844,-0.035636414300155135,1.359997695e-315,0.6659154138723102,-5.26356314e-316,0.03229400336614012,0.2514050798475666,0.11967535341145799],[0.0011092709606373079,-0.333988384251678,-0.4737504735061033,0.06050229183150441,-0.9008413743201088,-0.24169605018176027,0.01015910414665914,-0.5395891029873453,-0.25564418302778835,-0.3101205876483294,0.053761398293452646,0.227325334407425,0.13076675935821003,-0.11069314434797602,0.1529191356027206,0.2469669227453522,-0.1409105704589637,-0.14071856911234,0.03381264062474063,1.19848404e-315,-0.0776606900810601,-2.730381075e-315,0.21598090001333287,0.067917148182276,0.025906773341375627],[0.7149082322234778,0.09764424469710446,-0.272095850471715,0.46832440087179444,-0.053795604858910405,0.007952551462800724,0.4141726732725039,-0.35347360225245805,-0.2511223001058746,-0.042488737311051274,-0.012384764590287313,0.1079613057540582,-0.24882160435913742,-0.2719274629078799,0.2225431456977577,-0.36388787899725467,0.09637909343631625,0.1956303148914034,-0.0875985781687229,-2.316221654e-315,0.6611585639054738,9.39626475e-315,0.23367453642837985,0.18935657812653783,-0.07329064371114916],[-0.329424505115271,0.26897547400973465,0.7986069491489478,-0.5029955926448733,-0.2462860475801498,0.45150773250862,0.6135457367915939,-0.14701965635279113,-0.051687374470921026,0.15316684383191442,0.0017452654891149113,-0.07090486725108318,0.1538502219149174,0.07034334193376417,-0.26961355838057227,0.05906575645455667,0.1432352186623659,0.38803526821290946,0.13762263220369508,2.073160477e-315,0.25798153202284413,4.64919266e-316,0.09281364483532555,-0.4157130745395289,0.18178563880550613],[-0.37673968590715706,0.8502459174321332,0.7014334451106343,-0.7343345803094764,-0.020189497042278508,0.021954327531854625,-0.17553691404356547,-0.5287488743639637,0.03365331978962366,-0.0831422077731268,0.13753378633881028,0.008732983235207416,0.06294338457184218,0.17105865518783409,-0.20518866783252834,0.0325409264532768,0.0011606692955043914,-0.07511401028547005,0.2654793082180244,1.2707061e-316,-0.25498270281896934,9.4022643e-316,0.0992582083408717,-0.005498384151579716,0.22742291801579323],[0.5116774262674475,-0.2915302824028034,0.0665127783738401,-0.18230552532987335,0.3519751651907362,-0.0017360559234743326,-0.3021726723930406,1.1618629744224915,0.09300767033079499,-0.09465855892401763,0.25226721326697776,-0.36905650015804853,0.0868581114188923,-0.04995151313264334,-0.4151725744667159,-0.0492850709510061,-0.08198060349391924,0.19642547850925163,-0.2712502097621108,1.93318498e-315,-0.04877233493397091,-1.123640855e-315,-0.3362485387288611,-0.034445154644136,0.24225817145216766],[-0.11273254714636298,0.03421570423114828,0.1784560667349188,-0.13246693387300096,0.023338381518097542,-0.30563752450583015,-0.08305342476007772,0.043559117304465995,0.017468425433105242,0.07981163374029776,0.30275238537923754,-0.10991182027923639,-0.016087851961822035,-0.03254849821535588,-0.0007565377951952582,0.06791010435684715,-0.052170378212325626,0.041407795905340515,0.12886337338414863,1.316625965e-315,0.1437895332226601,5.03604855e-315,-0.21690757735378596,-0.024712719018879253,0.015560555127882247],[0.03602682695230459,0.020458776436658645,0.05439564658190066,0.0283541696170457,-0.07769611297867769,-0.07790226692231886,-0.014207916304414658,-0.07448734736967333,-0.043703194634317086,0.016750901625574927,-0.0014346136164418873,0.037891444794001514,0.02567662778159089,0.032365776897680484,0.0029306476393007974,0.03189642915922452,0.012253858730134567,0.060415602423016836,0.029953333231076868,2.91663527e-316,-0.024634567845739586,5.71908915e-316,0.04717934105269594,0.013649995019877195,0.04873524876899115],[0.7809927847759262,-0.3578679406559255,-0.8519673794713442,0.6982480713764552,0.12321674583134853,0.010597599664287919,-0.4720374769757858,-0.12761150639647656,0.0007485455198698835,-0.0018689225088259175,0.017176576511600154,0.32105567046750805,0.22651797531402756,-0.23129282569778828,-0.027925476635692913,-0.11824380811120426,-0.09819917837984674,0.04074146862659298,0.1524531820536458,-1.57802365e-315,0.618734813881967,-6.31342304e-316,0.05773053818889391,0.22475118280431122,0.22646028307096808],[-0.02190989839544527,-0.030205749756735758,-0.04016898613081704,0.010297497131776443,0.01643858743249414,0.02099754124870887,-0.036854959102556435,0.004035726694753116,0.02987123312637537,-0.02649508962207861,0.04346181342895866,-0.05195141324036424,-0.030983328614218725,0.006902433894192955,0.015746050011892006,-0.021208578428353463,0.017074799719506005,-0.01950824050564185,-0.018078851069357756,-4.73414036e-315,0.025276223082116717,-1.864348325e-315,-0.016892460910085737,0.025336101214885914,-0.06465256786058927],[-0.04896797321642269,-0.03907326850583597,0.014772687845219148,0.05781295129666444,-0.02409020730727029,-0.05760219675794011,-0.04377870120063785,-0.01193563652781318,0.027046842671614734,0.01022994240916246,0.03383074151911767,-0.03078592891894091,0.01058518823727681,0.006259909223520122,0.036118263647357665,-0.0037703758057566605,0.006736391549447969,0.011879538149977657,0.005264922515228242,3.244455006e-315,0.05579366326555826,8.0051861e-316,0.03732591939815567,0.019000515063992657,-0.056537370023753857],[0.07397900814055354,0.07613924523296939,0.014063176487245255,-0.0118039028730312,0.06977444768966473,-0.008034149827749026,0.027857557685328903,-0.008216826479147326,-0.0076279052753755305,0.004063690246550624,-0.04511077726322652,0.00229005829645237,0.029133624407172293,-0.007486931692626087,-0.03719526071782864,-0.029216687879937555,0.006363174386115072,0.04035259647203845,-0.029777580148601213,-3.22858975e-315,-0.04864864694017267,1.16112212e-315,-0.026706026408855065,-0.03033327325853812,0.02442210729015839],[-0.016723527461946615,0.21434042853505283,-0.2660358170094107,0.06704262370011009,0.13440232459689744,0.3824057124403201,0.33557518524760027,-0.521516892406287,-0.31443493451281274,-0.0851391382569758,-0.2900891867904566,0.036285299387344025,-0.1705621925427078,-0.29028141717155664,0.09669531089194566,-0.1471797964249234,-0.021525848045123364,-0.5960591268814875,-0.054134915493585345,-1.198898935e-315,-0.21194799262954556,-2.82967685e-316,0.14823446129399656,0.16282887033643298,-0.19046538442396005],[0.5639989402568826,0.2045226417790909,-0.5497331018891296,0.29372755654194255,0.045410856018774134,0.3585948400726738,0.198165723424345,0.0944825569001584,0.0435430340236031,-0.22740745478895585,-0.29785679067675963,0.4424568060677859,-0.29389767790263993,0.20807755127302138,0.06202285762509755,-0.1358989948324689,-0.2706281736536972,-0.05054867851715528,-0.35574064193194815,-4.06168867e-315,-0.2695322077512631,-4.55840523e-316,0.21185795263580584,0.20959061871337478,0.10708991060792748],[-0.455980574851393,-0.21340687636853709,-0.171173582933623,0.24402981896869272,-0.6359884693317227,-0.27308103014951407,-0.19910384385052565,-1.080960487765984,0.3408690872317985,0.30349774850307804,-0.3359782997930081,0.3059706469205915,-0.14765196495412122,0.2640862156561685,0.25079107501791437,-0.1733925604356466,-0.07337620015881685,0.022711337466757138,0.10457601879320494,9.5078715e-316,-0.05286995652275163,8.89433324e-316,0.22542262821583967,0.09187485381151532,-0.1651176641678775],[-0.06344774903195542,-0.023941887147588204,0.026709360434313455,-0.004447716829146894,-0.03762441524866484,-0.02298307537067262,-0.03528692305805037,0.018915849268833634,0.008735952525866904,-0.008256300800877834,0.009443057714054464,0.021993896618848513,-0.014621104200882497,0.04315298075985581,0.02647225628296931,0.034962006761205706,0.016816428688336285,0.010162563774716601,0.025889880399943416,-8.4104106e-316,0.05205713486770602,-1.60140387e-315,0.05105568039904637,0.0005189935082456532,0.011714321643339517],[-0.8266870848277043,-0.18508177236953985,0.6236269877219388,-0.3473017352064309,0.1351155317666874,0.1413555280682445,-0.2308735091371843,-0.011162458936763521,-0.005024346394712507,-0.15981199059427315,0.010872847631123355,-0.23140498162837245,0.16511064007633136,-0.36655122858584394,-0.15924536546145704,0.2310641999602598,-0.14527952711777276,0.09226394745303855,0.3135629559895518,8.695165e-317,-0.5391152057754094,4.391269e-317,0.07121366069770092,-0.11839592323178272,0.05020111410249596],[0.019552254379802004,-0.0014723254491235355,-0.03240034396678586,-0.0051242508094289695,0.001404011780535831,0.050110913250673704,0.026393767479962103,-0.004502958864415223,0.002084981864971773,-0.009480756202818968,-0.0018986148904978422,-0.013981029849152006,-0.0062862901545035965,-0.032221700468903706,-0.011344994188387794,-0.001955965241741761,-0.017753367717880428,-0.03575692034418568,0.0017273015717369695,1.42424916e-316,-0.011525630967207498,1.78646805e-315,-0.03021291812786129,-0.004247693093388533,-0.01870031212195352],[0.04602868679766513,0.05083884247115102,0.04346472150701709,-0.003027045234887561,0.030802284289944488,-0.032684821687266684,0.017614860512590296,-0.02989803533262632,-0.02282041272144596,0.02323518207060301,-0.041731948034539196,0.02852776654316277,0.022431393587021262,-0.004316067328189588,-0.022371985310929113,-0.002917812464980814,0.008122428367315465,0.04202035793135797,-0.003182932430543133,-2.126176147e-315,-0.03489791834816673,-9.959018336e-315,0.012490575423589377,-0.02562056599501256,0.042861525381363945],[-0.5850159890723812,0.416903324307745,0.118529640570705,-0.0014186589388771433,-0.00615197358062592,-0.16114366359053095,0.4791986075868639,-0.4429912598844741,0.07537671461598829,0.5834394278094771,-0.4848220854685772,0.26178502311274743,-0.16520435968875657,0.044260157557719414,-0.002398212167428941,-0.4118087540728606,0.30753174387638366,-0.14310506086947924,-0.4253555245822827,4.764880634e-315,0.24099311366382228,4.318664747e-315,0.11957951801173815,0.07873923824513891,-0.052789314743380035],[0.0016314113273314123,0.018214393830103974,0.04933165086963661,0.02129746419711124,-0.11869878269293326,-0.09843991052069026,-0.04596140425518193,-0.04414993706447803,-0.038937289941813474,0.005216433439366805,0.019989789160780286,0.032909647577798275,0.0075343781757722245,0.05995531580136754,0.021913201718679186,0.03883583064310037,0.018668398257702223,0.07044498346488133,0.03429603433433256,-1.205157527e-315,-0.011555261147017624,-2.67151552e-315,0.0695117419071009,0.021235580031675916,0.03333011126553957],[0.015294731427616929,-0.5623017762123078,-0.5874194884622096,0.07708864836517712,0.07431830076312236,0.10470205678268013,0.3711055468323297,-0.33507354234601944,0.16912956363292064,0.07071421252800804,0.21253278317868282,0.13313798337522603,0.07859824505156865,0.14339737934436222,0.38037368971577695,-0.011543333453376858,0.31451036388691983,0.18502057558121457,-0.3770772252294163,4.13187287e-316,0.09965205740642437,2.213613716e-315,-0.028119111121705214,0.16183198433683016,-0.17980764888061893],[0.18555616246065249,-0.2075749516554097,-0.3440891194407976,-0.39095281672354465,-0.3124504080789841,0.1273810002385858,-0.2853119458431271,-0.561887891909877,-0.22604436883158624,0.4389765809227439,0.28167098803433765,0.1598760319722291,-0.3160266986003278,-0.42943289939898793,-0.17586764484688752,0.2799960654452264,-0.4746298709928497,-0.09260454649750408,-0.15939163626408637,-1.526314307e-315,0.7626839261155207,-6.1491262e-316,0.15331002647664277,-0.014599215016011868,0.2832216832690265],[-0.06846828955762928,-0.04416844917201331,0.029249049551055974,0.0522549709000562,-0.05318565338984767,-0.059912010874915995,-0.03081665783436916,-0.008885406370601003,0.016083705809312246,0.029848712594239185,0.03447753018193938,-0.02004612510675348,-0.022831204925325425,-0.0013555474291174544,0.04851708512668458,0.02289780541059164,-0.025543751760243795,-0.013399388831440665,0.036494319496487876,8.563224864e-315,0.07098020996586432,-2.5590244e-317,0.041280962398524274,0.015439393261019788,-0.031807267446866475],[0.10012641664286898,0.15985667886366756,0.2874553271621442,-0.09046485309830468,0.24120493872658916,-1.5648171568848337,-0.6646204983079016,0.1968079087758901,-0.23804794889932537,-0.1186835510519676,0.17076996169780098,-0.31771068717752304,-0.15385132885905142,-0.13243166010811602,-0.12395981434103882,0.0383375759398273,0.03194975480724759,0.09014391917638453,0.015262666793040194,-2.6694825e-316,-0.1916616398772012,-2.969463344e-315,-0.07651826081512363,-0.017622604429738033,-0.10751733960686338],[-0.240192414699343,0.06813584259920372,0.2019068713191838,-0.19575451904711677,-0.03826449563333861,-0.2789109421329679,-0.1913427108643043,-0.13391779832031472,-0.21404944292673594,-0.20960498445597175,0.2094771441512673,-0.16193414911127943,0.12315701992099853,-0.17264511433359195,0.02958054146018858,0.07541055470723171,0.059244486128060735,-0.14878174247728695,0.09928266865893798,-1.02241216e-315,0.3289751179680357,1.49326001e-315,0.006877143499175063,0.06049192803397391,-0.055437524823115265],[0.3668929480286206,0.5714359642096661,0.227817477521413,-0.8467725597991437,0.8142582388002872,0.12506126940594867,0.661603941550595,-0.11939245142376878,-0.0972360631967504,0.09145713592209595,0.1964351207833925,-0.1738472743805053,0.2864093141306128,0.06482233634596833,-0.10315769784332403,0.03326758660105143,0.009147790155097101,0.30664356404461046,-0.008616198670397625,-9.30691867e-316,0.014669921160278066,9.266814175e-315,-0.059241828109366755,0.0025225003639859755,0.12189981261144502],[-0.06098806227563321,-0.060059978777940205,0.011132324032856798,0.03831282346901556,-0.03150049640178778,-0.025128853494572608,-0.0346489485109027,-0.009500460296138729,0.006554432731908929,0.002823516301627879,0.03899184088700131,-0.01846217350745938,-0.020312703328147746,0.0065523132397477014,0.02943297455886046,0.014466990512350694,-0.006786360060355166,-0.001659969174142418,0.01621563608793731,5.08056607e-316,0.050640604054962436,4.65583636e-315,0.02964906729751912,0.031348320720523425,-0.045086601183472796],[0.2978444178038668,-0.40171921700807833,-0.6005610772970021,0.6941866264475892,0.16526901938196498,-0.23093523516460163,-0.6452414890176735,0.11223843077437806,0.07399786075551633,-0.10517907995451609,0.10803732254247828,0.009200824495070042,0.18340529167933564,0.342388840431907,0.1356292312215495,-0.2541368227995027,-0.029860727777721963,-0.023230277369549118,-0.0860753720971903,-3.9170951e-316,-0.09299062590699171,2.92638417e-316,-0.12407288849996544,0.20385667679125682,-0.2749944797124302]],"b1":[-1.3647709407512418,0.9443756162516553,0.05408656552854899,0.3626521509669764,0.6141402511563043,1.0721842796626269,-0.37625687262958424,0.6322572559697879,1.7478108500420075,-0.5317052541177747,0.06301779192899001,0.5215467773637318,-0.018250850963868016,0.038547921168338016,-0.004341114348981855,1.3930404465793746,1.0275841575488345,-1.4130637941961501,0.016529698048877044,-0.13587957793305216,-0.01684738927347234,0.014694158181874683,1.1841704386128886,0.046727975341435864,-1.4292628605726667,0.14593684802515222,0.03876813705860244,-0.17867429192389547,0.24348479667433756,-0.2320065393442956,0.02142597744565244,0.06564551258144882],"W2":[0.4372494057110026,0.5035519191968533,0.016586192795162307,0.22377652220208108,-0.21567802992225324,-0.41180456161718093,0.2764468821868136,0.3179550890640927,0.7175533379508404,0.028800488179099606,0.013201007816894124,-0.4167480513817876,-0.004408998921710097,0.0065832410231386335,-0.01529922350206928,-0.3126487000867253,-0.4357564094366808,-0.6787770783128168,0.01283788370247629,0.24068725052139403,-0.004180119455943718,-0.00429222819316424,-0.4236397151277542,0.015128698946255044,-0.47252489677745907,0.36713976413929134,0.014110598997522926,0.3481490618920784,0.04572887340804335,0.26901179311654005,0.01049713183489681,-0.19291084208733253],"b2":-0.13782362088495898});
