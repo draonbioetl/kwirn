@@ -16,7 +16,7 @@ Open paper has endless positions, so it can't be solved outright. A **pin board*
 | 10 | 478 | 0 | 478 | 0 |
 | 11 | 105 | 0 | 105 | 0 |
 
-**Every one is a draw with perfect play**, nearly always 0–0. That does not make them dull: from the fifth move on, only about 60% of legal moves hold the draw on 10 pins, and the worst cost about two points. (`node study/solve.js 9 1 30`, `node study/rich.js 10`)
+**Every one is a draw with perfect play**, nearly always 0–0. That does not make them dull: on 10 pins, only 58% of legal fifth moves and 56% of seventh moves hold the draw, and the worst cost about two points. (`node study/solve.js 9 1 30`, `node study/rich.js 10`)
 
 This says nothing certain about open paper, which has far more room.
 
@@ -39,7 +39,7 @@ Closing a loop clears everything inside it and nobody may place there again. Not
 
 - As the game stood, this left no legal move and no result. The bots threw an error and the game hung.
 - Played as early as possible it gave a 0–0 draw in 200 games out of 200, against Pip and against Marlow. Anyone who would rather not lose can use it.
-- Held back until ahead (fence set 1% in from the edge), it beat Marlow 149–45 in one run and 72–31 in another.
+- Held back until ahead (fence set 1% in from the edge), it beat Marlow 72–31.
 
 Two changes, kept apart:
 
