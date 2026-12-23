@@ -23,6 +23,6 @@ Run locally: `python kwirn_server.py`, then open http://localhost:8765.
 
 ## Checks
 
-`node --test test/*.test.js` needs only Node. What was learned about the rules, and how strong the bots are, is in [study/README.md](study/README.md).
+`node --test test/*.test.js` needs only Node for the rules and puzzles; the tests that click through the page also need Playwright (`npm i playwright`) and are skipped without it. `python3 test/server_test.py` checks the server. What was learned about the rules, and how strong the bots are, is in [study/README.md](study/README.md).
 
 IBM Plex Sans and Bricolage Grotesque are embedded under the SIL Open Font License.

@@ -24,6 +24,15 @@ browserTests({
     assert.deepEqual(await p.evaluate(() => [__kwirn.view(), __kwirn.hist().length]), [null, n]);
     await move(p, await wrong()); await p.waitForSelector('[data-act=retry]'); assert.deepEqual(p.errors, []);
   },
+  'puzzles are numbered from 1, whatever the clock or the link says': async ({ open }) => {
+    let p = await open('#puzzle', { clock: '2019-01-01T12:00:00' }); assert.match(await text(p), /^Puzzle 1\D/);
+    p = await open('#puzzle=-50', { clock: '2026-12-25T12:00:00' }); assert.match(await text(p), /^Puzzle 1\D/); assert.ok(!(await acts(p)).includes('older')); assert.ok((await acts(p)).includes('newer'));
+    p = await open('#puzzle', { clock: '2027-12-20T12:00:00' }); assert.match(await text(p), /^Puzzle 365\D/); // the list starts again
+  },
+  'a result shared from a time zone ahead opens the same puzzle, but no later one': async ({ open }) => {
+    let p = await open('#puzzle=4', { clock: '2026-12-23T12:00:00' }); assert.match(await text(p), /^Puzzle 4\D/);
+    p = await open('#puzzle=9', { clock: '2026-12-23T12:00:00' }); assert.match(await text(p), /^Puzzle 4\D/);
+  },
   'a damaged replay link leaves the page working, online play included': async ({ open }) => {
     for (const rules of ['null', '5', '"x"', '[null]', '{"pins":[null]}']) {
       const p = await open(`#g=1.12.x.0.x.${b64(rules)}.AAAAAAAA`); await p.waitForFunction(() => __kwirn.net().avail, null, { timeout: 4000 }); assert.deepEqual(p.errors, [], rules);

@@ -3129,7 +3129,7 @@ const PUZZLES = ["EG7KD5DY7Q7U5E2h1zE9CA3R7RDE2L8b194E.70604T063P80","8v5K458IAf
   ];
   let mode = null, booted = false;
   const DAY0 = Date.UTC(2026, 11, 21); // puzzle 1, a Monday
-  const puzzleNo = () => { const d = new Date(); return Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - DAY0) / 864e5) + 1; };
+  const puzzleNo = () => { const d = new Date(); return Math.max(1, Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - DAY0) / 864e5) + 1); }; // never below 1, even with the clock set wrong
   const dateOf = n => new Date(DAY0 + (n - 1) * 864e5).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
   const YOU_RED = seat => { const p = []; p[seat] = { kind: 'human', name: 'You' }; p[1 - seat] = { kind: 'script', name: 'Red' }; return p; };
 
@@ -3138,7 +3138,8 @@ const PUZZLES = ["EG7KD5DY7Q7U5E2h1zE9CA3R7RDE2L8b194E.70604T063P80","8v5K458IAf
     startGame({ mode: { kind: 'learn', k, seat: 0, state: '', msg: '' }, setup, rules: { target: 99, maxTurns: 400 } });
   }
   function startPuzzle(n) {
-    const PS = DL.PINS, z = PS.readPuzzle(PUZZLES[((n - 1) % PUZZLES.length + PUZZLES.length) % PUZZLES.length]), B = PS.board(z.pins), sv = PS.solver(B, { bits: 14 });
+    n = Math.max(1, n);
+    const PS = DL.PINS, z = PS.readPuzzle(PUZZLES[(n - 1) % PUZZLES.length]), B = PS.board(z.pins), sv = PS.solver(B, { bits: 14 });
     const s = DL.newGame(pinRules(z.pins)), setup = [];
     for (const mv of z.moves) { const m = PS.toMove(B, s, mv); setup.push(m); DL.apply(s, m); }
     const seat = s.turn, was = store.get('puzzle.' + n, null);
@@ -3210,10 +3211,10 @@ const PUZZLES = ["EG7KD5DY7Q7U5E2h1zE9CA3R7RDE2L8b194E.70604T063P80","8v5K458IAf
       if (mode.state === 'good') {
         const t = [...mode.marks].filter(c => c === 'x').length, hn = [...mode.marks].filter(c => c === 'h').length;
         html = `<h3>${t || hn ? 'Solved' : 'Solved first time'}${marks}</h3><p>You finish ${a}–${b}${t ? `, after ${t} wrong ${t === 1 ? 'turn' : 'turns'}` : ''}${hn ? ` and ${hn} ${hn === 1 ? 'hint' : 'hints'}` : ''}.</p>`;
-        btns = B('share', 'Share result', 1) + B('older', 'Earlier puzzle') + B('home', 'Done');
+        btns = B('share', 'Share result', 1) + (mode.n > 1 ? B('older', 'Earlier puzzle') : '') + B('home', 'Done');
       } else {
         html = `<h3>${title}${marks}</h3><p>${mode.msg || `${a === b ? `Level at ${a}–${b}` : `You’re behind ${a}–${b}`} with ${left} pins left. Only one move lets you finish ahead.`}</p>`;
-        btns = mode.state === 'bad' && mode.showing ? B('retry', 'Take it back', 1) : B('hint', 'Hint') + B('older', 'Earlier') + (mode.n < puzzleNo() ? B('newer', 'Later') : '') + B('home', 'Leave');
+        btns = mode.state === 'bad' && mode.showing ? B('retry', 'Take it back', 1) : B('hint', 'Hint') + (mode.n > 1 ? B('older', 'Earlier') : '') + (mode.n < puzzleNo() ? B('newer', 'Later') : '') + B('home', 'Leave');
       }
     }
     $('coach').className = 'coach ' + mode.state; $('coachIcon').innerHTML = '';
@@ -3587,7 +3588,8 @@ const PUZZLES = ["EG7KD5DY7Q7U5E2h1zE9CA3R7RDE2L8b194E.70604T063P80","8v5K458IAf
   requestAnimationFrame(frame);
   function route() {
     const p = location.hash.match(/^#puzzle(?:=(-?\d{1,5}))?$/), g = location.hash.match(/^#g=(.+)$/);
-    if (p) startPuzzle(p[1] ? Math.min(+p[1], puzzleNo()) : puzzleNo());
+    // a friend further east may already be on tomorrow's puzzle, so a link can open that one too
+    if (p) startPuzzle(p[1] ? Math.min(+p[1], puzzleNo() + 1) : puzzleNo());
     else if (location.hash === '#learn') startLesson(0);
     else if (g) { const r = unpackGame(g[1]); if (r) startReplay(r); else toast('That replay link is damaged', { bad: true, ms: 3000 }); }
   }
