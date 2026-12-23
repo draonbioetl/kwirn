@@ -1,0 +1,32 @@
+const assert = require('node:assert'), { browserTests, tap, move, myTurn } = require('./page');
+const DL = require('../study/load')();
+const text = p => p.textContent('#coachText'), acts = p => p.$$eval('#coachBtns .btn', b => b.map(x => x.dataset.act));
+const b64 = v => Buffer.from(v).toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+// a whole game between two quick bots, each thinking on its own copy of the position as the page does
+function game(seed) {
+  const r = DL.mulberry32(seed), rules = { target: 20, maxTurns: 400 }, s = DL.newGame(rules), moves = [];
+  while (s.winner === null) { const t = DL.newGame(rules); for (const m of moves) DL.apply(t, m); const m = DL.BOTS[s.turn ? 'tuned' : 'greedy'].move(t, r); DL.apply(s, m); moves.push(m); }
+  return { moves, scores: s.scores };
+}
+// a game in which two dots are only just far enough apart, so that rounding their places brings them too close
+function tightGame() {
+  const s = DL.newGame({}), N = 4095, r = DL.mulberry32(1);
+  for (;;) { const a = { x: 0.3 + r() * 0.01, y: 0.3 }, b = { x: a.x + 0.012, y: 0.3 }, q = v => Math.round(v * N) / N; if (q(b.x) - q(a.x) < 0.012 && b.x - a.x >= 0.012) return [a, b]; }
+}
+
+browserTests({
+  'a damaged replay link leaves the page working, online play included': async ({ open }) => {
+    for (const rules of ['null', '5', '"x"', '[null]', '{"pins":[null]}']) {
+      const p = await open(`#g=1.12.x.0.x.${b64(rules)}.AAAAAAAA`); await p.waitForFunction(() => __kwirn.net().avail, null, { timeout: 4000 }); assert.deepEqual(p.errors, [], rules);
+    }
+  },
+  'every finished game makes a link that opens to the same result': async ({ open }) => {
+    const p = await open(), pack = moves => p.evaluate(moves => { // give the page a finished game to pack
+      const s = __kwirn.state(), h = __kwirn.hist(); Object.assign(s, DL.newGame(s.rules)); h.length = 0;
+      for (const mv of moves) { const u = DL.apply(s, mv); h.push({ mv, pts: u.pts, shapes: u.tris, kills: u.kd.length }); }
+      const link = __kwirn.pack(), g = link && __kwirn.unpack(link); if (!g) return link && 'damaged'; const t = DL.newGame(g.rules); for (const m of g.moves) DL.apply(t, m); return t.scores;
+    }, moves);
+    const [a, b] = tightGame(); assert.deepEqual(await pack([{ ...a, pair: null }, { ...b, pair: null }]), [0, 0]);
+    for (let seed = 1; seed <= 25; seed++) { const g = game(seed), got = await pack(g.moves); if (got !== null) assert.deepEqual(got, g.scores, 'game ' + seed); }
+  }
+});
