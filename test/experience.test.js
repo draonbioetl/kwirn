@@ -15,6 +15,15 @@ function tightGame() {
 }
 
 browserTests({
+  'taking a wrong puzzle move back works after stepping through the moves': async ({ open }) => {
+    const p = await open('#puzzle=1');
+    const wrong = () => p.evaluate(() => { const k = __kwirn, m = k.mode(), P = DL.PINS, a = m.sv.analyse(P.fromState(m.B, k.state())).filter(x => x.mv !== m.line[0].mv && (x.mv & 63)); return P.toMove(m.B, k.state(), a[a.length - 1].mv); });
+    await myTurn(p); const n = await p.evaluate(() => __kwirn.hist().length); await move(p, await wrong()); await p.waitForSelector('[data-act=retry]'); await p.waitForFunction(n => __kwirn.hist().length === n + 2, n);
+    await p.click('#navPrev'); assert.notEqual(await p.evaluate(() => __kwirn.view()), null);
+    await p.click('[data-act=retry]'); await myTurn(p);
+    assert.deepEqual(await p.evaluate(() => [__kwirn.view(), __kwirn.hist().length]), [null, n]);
+    await move(p, await wrong()); await p.waitForSelector('[data-act=retry]'); assert.deepEqual(p.errors, []);
+  },
   'a damaged replay link leaves the page working, online play included': async ({ open }) => {
     for (const rules of ['null', '5', '"x"', '[null]', '{"pins":[null]}']) {
       const p = await open(`#g=1.12.x.0.x.${b64(rules)}.AAAAAAAA`); await p.waitForFunction(() => __kwirn.net().avail, null, { timeout: 4000 }); assert.deepEqual(p.errors, [], rules);

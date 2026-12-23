@@ -3147,7 +3147,7 @@ const PUZZLES = ["EG7KD5DY7Q7U5E2h1zE9CA3R7RDE2L8b194E.70604T063P80","8v5K458IAf
   }
   const later = (fn, ms) => { const my = gen; setTimeout(() => { if (my === gen && mode) fn(); }, Math.max(0, (AN.busyUntil || 0) - performance.now()) + (ms || 0)); };
   function takeBack(to) { // back to the position before your last try
-    gen++; hover = null; hist.length = to; evals.length = to + 1; S = replay(S.rules, to); AN = newAnims(); disp = S.scores.slice(); mode.showing = false;
+    autoplay(false); view = null; V = null; gen++; hover = null; hist.length = to; evals.length = to + 1; S = replay(S.rules, to); AN = newAnims(); disp = S.scores.slice(); mode.showing = false;
     if (hist.length) AN.lastDot = hist[hist.length - 1].dotIdx;
     advance(); if (kbd) cv.focus({ preventScroll: true });
   }
@@ -3180,6 +3180,7 @@ const PUZZLES = ["EG7KD5DY7Q7U5E2h1zE9CA3R7RDE2L8b194E.70604T063P80","8v5K458IAf
     }
   }
   function puzzleHint() {
+    if (view !== null) exitReview();
     if (!humanTurn() || !mode) return; if (pend >= 0) cancelPlacement();
     const X = DL.PINS.xy(mode.B.pins[mode.line[mode.step].mv >> 6]); hint = { x: X.x, y: X.y, A: null, B: null }; mode.marks += 'h'; dirty = true;
     mode.msg = `Your dot goes on the ringed pin.`; say(`The dot goes at ${sq(X)}.`); updateUI();
