@@ -1944,7 +1944,7 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
     finishReq(req.id, { x: mv.x, y: mv.y, pair: mv.pair ? [mv.pair[0], mv.pair[1]] : null });
   }
   function finishReq(id, mv) { if (!pendingReq || pendingReq.id !== id) return; const r = pendingReq; pendingReq = null; r.cb(mv); }
-  function cancelThink() { if (!pendingReq) return; pendingReq = null; if (worker) { worker.terminate(); initWorker(); } }
+  function cancelThink() { hintBusy = false; if (!pendingReq) return; pendingReq = null; if (worker) { worker.terminate(); initWorker(); } }
 
   // ======================= sound =======================
   const SFX = (() => {
