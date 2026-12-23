@@ -37,5 +37,13 @@ browserTests({
     }, moves);
     const [a, b] = tightGame(); assert.deepEqual(await pack([{ ...a, pair: null }, { ...b, pair: null }]), [0, 0]);
     for (let seed = 1; seed <= 25; seed++) { const g = game(seed), got = await pack(g.moves); if (got !== null) assert.deepEqual(got, g.scores, 'game ' + seed); }
+  },
+  'on a phone held sideways the lesson, its buttons and the whole board fit on the screen': async ({ open }) => {
+    for (const [width, height] of [[844, 390], [740, 340]]) for (const go of ['#learn', '#puzzle=1', '']) {
+      const p = await open(go, { viewport: { width, height } }); if (!go) { await p.locator('#playBtn').click(); await myTurn(p); }
+      const box = q => p.locator(q).boundingBox();
+      for (const q of ['#board', '#coach', go ? '#coachBtns' : '#actrow']) { const b = await box(q); assert.ok(b.y >= 0 && b.y + b.height <= height && b.x + b.width <= width, `${go || 'game'} ${width}x${height} ${q} ${JSON.stringify(b)}`); }
+      const a = await box('#board'), c = await box('#coach'); assert.ok(c.x >= a.x + a.width, 'side by side');
+    }
   }
 });

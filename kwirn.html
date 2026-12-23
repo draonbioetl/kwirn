@@ -423,6 +423,12 @@
     body.home .panel { box-shadow: none; }
     .navrow .btn { min-height: 46px; }
   }
+  /* a phone held sideways: the board fills the height, and the instructions and buttons sit beside it */
+  body.side:not(.home) .board-col { width: 100% !important; display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: repeat(4, auto) 1fr; column-gap: 16px; }
+  body.side .board-row { grid-column: 1; grid-row: 1 / -1; align-self: start; }
+  body.side:not(.home) :is(.pbar, .board-col > .coach, .board-col > .actrow) { grid-column: 2; }
+  body.side #pbTop { grid-row: 1; } body.side #pbBot { grid-row: 2; } body.side .board-col > .coach { grid-row: 3; } body.side .board-col > .actrow { grid-row: 4; }
+  body.side .home-sheet { padding-block: 4% 2%; } body.side .menu button { padding-block: 8px; }
 
   /* ---------- result: the finished drawing is the picture ---------- */
   .modal { width: min(400px, 100%); max-height: calc(100dvh - 32px); overflow: auto; }
@@ -3554,11 +3560,12 @@ const PUZZLES = ["EG7KD5DY7Q7U5E2h1zE9CA3R7RDE2L8b194E.70604T063P80","8v5K458IAf
   function layout() {
     const wide = innerWidth >= 1000, under = $('coach').parentNode === $('boardCol');
     if (wide === under) { if (wide) { $('tab-game').prepend($('coach')); $('tab-game').append($('actrow')); } else $('boardCol').append($('coach'), $('actrow')); }
+    const side = !wide && innerWidth >= 600 && innerWidth > innerHeight && innerHeight <= 500; document.body.classList.toggle('side', side);
     const evalW = SET.evalBar && !attract && !mode && !(S && S.rules.pins) ? (innerWidth <= 640 ? 18 : 22) : 0;
     const availW = (wide ? $('playArea').clientWidth : document.documentElement.clientWidth - 32) - evalW;
     const availH = innerHeight - 56 - (attract ? 0 : 2 * 60) - 44;
-    let bs = wide ? Math.min(availW, availH) : Math.min(availW, Math.max(320, innerHeight - 56 - 2 * 60 - 24));
-    bs = Math.max(260, Math.floor(bs));
+    let bs = wide ? Math.min(availW, availH) : side ? Math.max(attract ? 320 : 240, innerHeight - 50 - 12 - 8) : Math.min(availW, Math.max(320, innerHeight - 56 - 2 * 60 - 24));
+    bs = Math.max(side ? 240 : 260, Math.floor(bs));
     document.documentElement.style.setProperty('--bs', bs + 'px');
     $('boardCol').style.width = (bs + evalW) + 'px';
     const ratio = Math.min(2.5, window.devicePixelRatio || 1), w = Math.round(bs * ratio);
