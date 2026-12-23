@@ -1,0 +1,4 @@
+// how forgiving are pin boards? share of legal moves that keep the best result, by ply, along perfect play and random play
+const DL=require('./load')(),P=DL.PINS;const n=+process.argv[2],r=DL.mulberry32(n);const T=Date.now();
+const st={};let b=0,sc=[];while(Date.now()-T<25000){const sv=P.solver(P.board(P.scatter(n,r)),{bits:18});let p=P.start(),k=0,tot=[0,0];for(;;){const A=sv.analyse(p);if(!A.length)break;const best=A[0].v,ok=A.filter(a=>a.v===best);const x=st[k]||(st[k]=[0,0,0]);x[0]+=ok.length/A.length;x[1]++;x[2]+=best-A[A.length-1].v;const m=ok[(r()*ok.length)|0];tot[k%2]+=m.pts;p=sv.play(p,m.mv);k++}b++;sc.push(tot.join('-'))}
+const h={};sc.forEach(x=>h[x]=(h[x]||0)+1);console.log(n,'pins',b,'boards; perfect-play scores',JSON.stringify(h));console.log(Object.entries(st).map(([k,x])=>`ply ${+k+1}: ${(100*x[0]/x[1]).toFixed(0)}% of moves hold, worst loses ${(x[2]/x[1]).toFixed(1)}`).join('\n'))
