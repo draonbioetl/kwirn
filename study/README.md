@@ -87,3 +87,7 @@ On pins, Oracle is the solver, so it can't be beaten; among its perfect moves it
 On such small boards some neighbours are close. Pip and Juno are nearly level, and Vesper makes fewer mistakes than Marlow but doesn't beat it more often. The five levels are only cleanly spaced on open paper.
 
 (`node study/pin-ladder.js SEED SECONDS`, `node study/arena.js kwirn.html oracle vesper 100 100 100 1`)
+
+## The daily puzzles
+
+`node study/puzzles.js` finds, builds and checks them. You start level or behind, and at each of your two or three turns exactly one legal move still wins. All 364 are proved again by `test/puzzles.test.js`. As a separate check, brute force on the plain engine, without the solver, confirmed that the first move is unique in every one.
