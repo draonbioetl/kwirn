@@ -1979,6 +1979,7 @@ const PUZZLES = ["EG7KD5DY7Q7U5E2h1zE9CA3R7RDE2L8b194E.70604T063P80","8v5K458IAf
     vesper: { name: 'Vesper', level: 4, label: 'Strong', desc: 'Plays each idea ten moves forward, then picks.', pins: 'Reads exactly three moves ahead.', glyph: 'tri', timed: true },
     oracle: { name: 'Oracle', level: 5, label: 'Master', desc: 'Searches a tree of moves and judges each ending.', pins: 'Reads to the last pin. A draw is the best you can do.', glyph: 'net', timed: true }
   };
+  if (!BOTS[CFG.opp] && CFG.opp !== 'friend' && CFG.opp !== 'lan') CFG.opp = 'juno'; // saved by another version of the page
   function makeBot(key) {
     if (key === 'pip') return DL.BOTS.greedy;
     if (key === 'juno') return DL.BOTS.instinct;
@@ -2036,7 +2037,7 @@ const PUZZLES = ["EG7KD5DY7Q7U5E2h1zE9CA3R7RDE2L8b194E.70604T063P80","8v5K458IAf
     finishReq(req.id, { x: mv.x, y: mv.y, pair: mv.pair ? [mv.pair[0], mv.pair[1]] : null });
   }
   function finishReq(id, mv) { if (!pendingReq || pendingReq.id !== id) return; const r = pendingReq; pendingReq = null; r.cb(mv); }
-  function cancelThink() { if (!pendingReq) return; pendingReq = null; if (worker) { worker.terminate(); initWorker(); } }
+  function cancelThink() { hintBusy = false; if (!pendingReq) return; pendingReq = null; if (worker) { worker.terminate(); initWorker(); } }
 
   // ======================= sound =======================
   const SFX = (() => {
@@ -3386,7 +3387,8 @@ const PUZZLES = ["EG7KD5DY7Q7U5E2h1zE9CA3R7RDE2L8b194E.70604T063P80","8v5K458IAf
     $('lanCard').classList.remove('hide'); $('welcome').classList.add('hide');
   }
   function hideCard() { NET.card = null; $('lanCard').classList.add('hide'); if (attract) $('welcome').classList.remove('hide'); }
-  const rulesSummary = r => `<div class="lan-rules"><div>Win<b>First to ${r.target || 20}${r.komi ? ` (+${r.komi} for second)` : ''}</b></div><div>Shapes<b>${r.shapes === 'tri' ? 'Triangles only' : 'Any closed loop'}</b></div></div>`;
+  // the rules come from whoever sent the invite, so only numbers and fixed words reach the page
+  const rulesSummary = r => { const n = v => Number.isFinite(+v) ? +v : 0, komi = n(r.komi); return `<div class="lan-rules"><div>Win<b>${r.pins ? 'Most points when the pins run out' : `First to ${n(r.target) || 20}${komi ? ` (+${komi} for second)` : ''}`}</b></div><div>${r.pins ? 'Board<b>11 pins' : `Shapes<b>${r.shapes === 'tri' ? 'Triangles only' : 'Any closed loop'}`}</b></div></div>`; };
 
   async function netHost() {
     if (!NET.avail) {

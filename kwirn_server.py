@@ -20,6 +20,9 @@ CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
 LOCK = threading.Lock()
 ROOMS = {}
 PORT = 8765
+MAX_ROOMS = 2000   # a full house drops the room that has been empty for longest
+MAX_MOVES = 800    # the page ends every game at 400 turns; bonus moves count as turns too
+MAX_RULES = 4000   # characters of JSON; an 11-pin board needs about 300
 
 
 def lan_ips():
@@ -71,9 +74,9 @@ class Room:
         return [bool(t and self.subs.get(t)) for t in self.tokens]
 
     def snapshot(self, token):
-        return {'type': 'state', 'code': self.code, 'rules': self.rules, 'moves': self.moves,
+        return {'type': 'state', 'code': self.code, 'rules': self.rules, 'moves': list(self.moves),
                 'result': self.result, 'game': self.game, 'seat': self.seat_of(token),
-                'names': self.names, 'online': self.online(), 'ready': all(self.tokens)}
+                'names': list(self.names), 'online': self.online(), 'ready': all(self.tokens)}
 
     def push(self, token, msg):
         for q in list(self.subs.get(token, ())):
@@ -90,7 +93,7 @@ class Room:
                 self.push(t, self.snapshot(t))
 
     def presence(self):
-        self.broadcast({'type': 'presence', 'online': self.online(), 'names': self.names})
+        self.broadcast({'type': 'presence', 'online': self.online(), 'names': list(self.names)})
 
 
 def clean_name(s, fallback):
@@ -98,10 +101,35 @@ def clean_name(s, fallback):
     return s or fallback
 
 
+def clean_rules(r):
+    """The page checks what the rules mean; here they only have to be a small JSON object."""
+    if r is None:
+        return {}
+    try:
+        return r if isinstance(r, dict) and len(json.dumps(r, allow_nan=False)) <= MAX_RULES else None
+    except ValueError:
+        return None
+
+
+def clean_move(mv, ply):
+    """A dot on the paper and two different dots to join (or none). Anything else would break the other player's page."""
+    if not isinstance(mv, dict):
+        return None
+    x, y, pair = mv.get('x'), mv.get('y'), mv.get('pair')
+    if not all(type(v) in (int, float) and 0 <= v <= 1 for v in (x, y)):
+        return None
+    if pair is not None:
+        if not (isinstance(pair, list) and len(pair) == 2 and all(type(v) is int and 0 <= v <= ply for v in pair) and pair[0] != pair[1]):
+            return None
+    return {'x': x, 'y': y, 'pair': pair}
+
+
 def sweep():
     now = time.time()
-    for code in [c for c, r in ROOMS.items() if not any(r.subs.values()) and now - r.touched > 6 * 3600]:
-        del ROOMS[code]
+    empty = sorted((r.touched, c) for c, r in ROOMS.items() if not any(r.subs.values()))
+    for touched, code in empty:
+        if now - touched > 6 * 3600 or len(ROOMS) >= MAX_ROOMS:
+            del ROOMS[code]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -126,9 +154,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def body(self):
         n = int(self.headers.get('Content-Length') or 0)
-        if n > 200_000:
-            raise ValueError('too large')
-        return json.loads(self.rfile.read(n) or b'{}')
+        if not 0 <= n <= 20_000:
+            raise ValueError('bad length')
+        data = json.loads(self.rfile.read(n) or b'{}')
+        if not isinstance(data, dict):
+            raise ValueError('not an object')
+        return data
 
     def room_for(self, data, need_seat=True):
         room = ROOMS.get(str(data.get('code', '')).upper())
@@ -158,21 +189,10 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif url.path == '/api/hello':
             self.send_json({'ok': True, 'lan': lan_ips(), 'port': PORT})
-        elif url.path == '/api/room':
+        elif url.path in ('/api/room', '/api/state'):
             with LOCK:
-                room = ROOMS.get(qs.get('code', '').upper())
-                if not room:
-                    return self.fail(404, 'No game with that code. It may have ended when the host closed the server.')
-                seat = room.seat_of(qs.get('token'))
-                host = room.seat_of(room.host_token)
-                self.send_json({'code': room.code, 'host': room.names[host], 'hostSeat': host, 'rules': room.rules,
-                                'full': all(room.tokens) and seat < 0, 'mine': seat >= 0})
-        elif url.path == '/api/state':
-            with LOCK:
-                room, seat = self.room_for(qs)
-                if not room:
-                    return self.fail(404, 'Game not found')
-                self.send_json(room.snapshot(qs.get('token')))
+                status, answer = self.look_up(url.path, qs)
+            self.send_json(answer, status)
         elif url.path == '/api/events':
             self.events(qs)
         elif url.path == '/favicon.ico':
@@ -182,11 +202,24 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.fail(404, 'Not found')
 
+    def look_up(self, path, qs):
+        if path == '/api/state':
+            room, seat = self.room_for(qs)
+            return (200, room.snapshot(qs.get('token'))) if room else (404, {'error': 'Game not found'})
+        room = ROOMS.get(qs.get('code', '').upper())
+        if not room:
+            return 404, {'error': 'No game with that code. It may have ended when the host closed the server.'}
+        seat = room.seat_of(qs.get('token'))
+        host = room.seat_of(room.host_token)
+        return 200, {'code': room.code, 'host': room.names[host], 'hostSeat': host, 'rules': room.rules,
+                     'full': all(room.tokens) and seat < 0, 'mine': seat >= 0}
+
     def events(self, qs):
         with LOCK:
             room, seat = self.room_for(qs)
-            if not room:
-                return self.fail(404, 'Game not found')
+        if not room:
+            return self.fail(404, 'Game not found')
+        with LOCK:
             token = qs['token']
             q = queue.Queue()
             room.subs.setdefault(token, set()).add(q)
@@ -228,84 +261,93 @@ class Handler(BaseHTTPRequestHandler):
             data = self.body()
         except (ValueError, json.JSONDecodeError):
             return self.fail(400, 'Bad request')
+        # Never write to a socket while holding the lock: one client that stops reading would freeze every game.
         with LOCK:
             sweep()
-            if url.path == '/api/create':
-                seat = 1 if data.get('seat') == 1 else 0
+            status, answer = self.act(url.path, data)
+        self.send_json(answer, status)
+
+    def act(self, path, data):
+        if path == '/api/create':
+            seat = 1 if data.get('seat') == 1 else 0
+            code = ''.join(secrets.choice(CODE_CHARS) for _ in range(4))
+            while code in ROOMS:
                 code = ''.join(secrets.choice(CODE_CHARS) for _ in range(4))
-                while code in ROOMS:
-                    code = ''.join(secrets.choice(CODE_CHARS) for _ in range(4))
-                rules = data.get('rules') if isinstance(data.get('rules'), dict) else {}
-                room = Room(code, rules, seat, clean_name(data.get('name'), 'Host'))
-                ROOMS[code] = room
-                print(f'  game {code} created by {room.names[seat]}', flush=True)
-                return self.send_json({'code': code, 'token': room.host_token, 'seat': seat})
+            rules = clean_rules(data.get('rules'))
+            if rules is None or len(ROOMS) >= MAX_ROOMS:
+                return (400, {'error': 'Bad request'}) if rules is None else (503, {'error': 'Too many games are being played right now. Try again in a few minutes.'})
+            room = Room(code, rules, seat, clean_name(data.get('name'), 'Host'))
+            ROOMS[code] = room
+            print(f'  game {code} created by {room.names[seat]}', flush=True)
+            return 200, {'code': code, 'token': room.host_token, 'seat': seat}
 
-            if url.path == '/api/join':
-                room = ROOMS.get(str(data.get('code', '')).upper())
-                if not room:
-                    return self.fail(404, 'No game with that code. It may have ended when the host closed the server.')
-                seat = room.seat_of(data.get('token'))
-                if seat >= 0:  # coming back after a refresh
-                    if data.get('name'):
-                        room.names[seat] = clean_name(data.get('name'), room.names[seat])
-                    return self.send_json({'code': room.code, 'token': data['token'], 'seat': seat})
-                if all(room.tokens):
-                    return self.fail(409, 'This game already has two players.')
-                seat = room.tokens.index(None)
-                tok = secrets.token_hex(12)
-                room.tokens[seat] = tok
-                room.names[seat] = clean_name(data.get('name'), 'Guest')
-                room.touched = time.time()
-                print(f'  {room.names[seat]} joined game {room.code}', flush=True)
-                room.broadcast_state()
-                return self.send_json({'code': room.code, 'token': tok, 'seat': seat})
-
-            room, seat = self.room_for(data)
+        if path == '/api/join':
+            room = ROOMS.get(str(data.get('code', '')).upper())
             if not room:
-                return self.fail(404, 'Game not found')
+                return 404, {'error': 'No game with that code. It may have ended when the host closed the server.'}
+            seat = room.seat_of(data.get('token'))
+            if seat >= 0:  # coming back after a refresh
+                if data.get('name'):
+                    room.names[seat] = clean_name(data.get('name'), room.names[seat])
+                return 200, {'code': room.code, 'token': data['token'], 'seat': seat}
+            if all(room.tokens):
+                return 409, {'error': 'This game already has two players.'}
+            seat = room.tokens.index(None)
+            tok = secrets.token_hex(12)
+            room.tokens[seat] = tok
+            room.names[seat] = clean_name(data.get('name'), 'Guest')
+            room.touched = time.time()
+            print(f'  {room.names[seat]} joined game {room.code}', flush=True)
+            room.broadcast_state()
+            return 200, {'code': room.code, 'token': tok, 'seat': seat}
 
-            if url.path == '/api/move':
-                mv = data.get('mv')
-                if not all(room.tokens):
-                    return self.fail(409, 'Waiting for the second player')
-                if room.result:
-                    return self.fail(409, 'Game is over')
-                if data.get('ply') != len(room.moves) or not isinstance(mv, dict):
-                    return self.fail(409, 'Out of sync')
-                room.moves.append({'x': mv.get('x'), 'y': mv.get('y'), 'pair': mv.get('pair'), 'p': seat})
-                room.broadcast({'type': 'move', 'ply': len(room.moves) - 1, 'mv': room.moves[-1], 'seat': seat}, skip=data.get('token'))
-                return self.send_json({'ok': True})
+        room, seat = self.room_for(data)
+        if not room:
+            return 404, {'error': 'Game not found'}
 
-            if url.path == '/api/resign':
-                if not room.result:
-                    room.result = {'resigned': seat}
-                    room.broadcast({'type': 'resign', 'seat': seat, 'game': room.game}, skip=data.get('token'))
-                return self.send_json({'ok': True})
+        if path == '/api/move':
+            mv = clean_move(data.get('mv'), len(room.moves))
+            if not all(room.tokens):
+                return 409, {'error': 'Waiting for the second player'}
+            if room.result:
+                return 409, {'error': 'Game is over'}
+            if data.get('ply') != len(room.moves):
+                return 409, {'error': 'Out of sync'}
+            if not mv or len(room.moves) >= MAX_MOVES:
+                return 400, {'error': 'Bad move'}
+            room.moves.append({**mv, 'p': seat})
+            room.broadcast({'type': 'move', 'ply': len(room.moves) - 1, 'mv': room.moves[-1], 'seat': seat}, skip=data.get('token'))
+            return 200, {'ok': True}
 
-            if url.path == '/api/rematch':
-                if data.get('game') != room.game:  # the other player already started it
-                    return self.send_json({'ok': True})
-                room.tokens.reverse()
-                room.names.reverse()
-                room.moves = []
-                room.result = None
-                room.game += 1
-                room.broadcast_state()
-                return self.send_json({'ok': True})
+        if path == '/api/resign':
+            if not room.result:
+                room.result = {'resigned': seat}
+                room.broadcast({'type': 'resign', 'seat': seat, 'game': room.game}, skip=data.get('token'))
+            return 200, {'ok': True}
 
-            if url.path == '/api/bye':
-                q = room.conns.pop(str(data.get('cid')), None)
-                if q:
-                    q.put(None)
-                return self.send_json({'ok': True})
+        if path == '/api/rematch':
+            if data.get('game') != room.game:  # the other player already started it
+                return 200, {'ok': True}
+            room.tokens.reverse()
+            room.names.reverse()
+            room.moves = []
+            room.result = None
+            room.game += 1
+            room.broadcast_state()
+            return 200, {'ok': True}
 
-            if url.path == '/api/leave':
-                if not all(room.tokens):  # nobody joined yet: drop the invite
-                    ROOMS.pop(room.code, None)
-                return self.send_json({'ok': True})
+        if path == '/api/bye':
+            q = room.conns.pop(str(data.get('cid')), None)
+            if q:
+                q.put(None)
+            return 200, {'ok': True}
 
-        self.fail(404, 'Not found')
+        if path == '/api/leave':
+            if not all(room.tokens):  # nobody joined yet: drop the invite
+                ROOMS.pop(room.code, None)
+            return 200, {'ok': True}
+
+        return 404, {'error': 'Not found'}
 
 
 def start_keepalive():
