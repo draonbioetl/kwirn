@@ -1887,6 +1887,7 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
     vesper: { name: 'Vesper', level: 4, label: 'Strong', desc: 'Plays each idea ten moves forward, then picks.', pins: 'Reads exactly three moves ahead.', glyph: 'tri', timed: true },
     oracle: { name: 'Oracle', level: 5, label: 'Master', desc: 'Searches a tree of moves and judges each ending.', pins: 'Reads to the last pin. A draw is the best you can do.', glyph: 'net', timed: true }
   };
+  if (!BOTS[CFG.opp] && CFG.opp !== 'friend' && CFG.opp !== 'lan') CFG.opp = 'juno'; // saved by another version of the page
   function makeBot(key) {
     if (key === 'pip') return DL.BOTS.greedy;
     if (key === 'juno') return DL.BOTS.instinct;
@@ -2919,7 +2920,8 @@ DL.SEARCH.setValueNet({"mu":[0.7143117193582187,0.7098990031910623,0.08786175728
     $('lanCard').classList.remove('hide'); $('welcome').classList.add('hide');
   }
   function hideCard() { NET.card = null; $('lanCard').classList.add('hide'); if (attract) $('welcome').classList.remove('hide'); }
-  const rulesSummary = r => `<div class="lan-rules"><div>Win<b>First to ${r.target || 20}${r.komi ? ` (+${r.komi} for second)` : ''}</b></div><div>Shapes<b>${r.shapes === 'tri' ? 'Triangles only' : 'Any closed loop'}</b></div></div>`;
+  // the rules come from whoever sent the invite, so only numbers and fixed words reach the page
+  const rulesSummary = r => { const n = v => Number.isFinite(+v) ? +v : 0, komi = n(r.komi); return `<div class="lan-rules"><div>Win<b>${r.pins ? 'Most points when the pins run out' : `First to ${n(r.target) || 20}${komi ? ` (+${komi} for second)` : ''}`}</b></div><div>${r.pins ? 'Board<b>11 pins' : `Shapes<b>${r.shapes === 'tri' ? 'Triangles only' : 'Any closed loop'}`}</b></div></div>`; };
 
   async function netHost() {
     if (!NET.avail) {
