@@ -55,3 +55,35 @@ Another idea, drawing nothing but tiny safe triangles, is not a problem: it lost
 ## Faster engine, same moves
 
 The crossing test now looks at blocking lines first and stops early, and the search for the best reply counts crossings before checking legality. Marlow thinks about seven times faster and played exactly the same 549 moves as before in nine seeded games under four rule sets.
+
+## How strong are the bots?
+
+Open paper, first to 20, swapping who starts each game. Vesper and Oracle had 0.1 s a move on a busy machine; the page gives them 0.5 s by default, so they should do at least as well there.
+
+| Match | Games | Result | Stronger side wins |
+|---|---:|---:|---:|
+| Juno – Pip | 2,000 | 1,892–108 | 95% |
+| Marlow – Juno | 1,000 | 908–92 | 91% |
+| Vesper – Marlow | 80 | 53–27 | 66% |
+| Oracle – Vesper | 55 | 42–13 | 76% |
+
+An earlier run at 0.15 s a move gave Vesper 38–9 over Marlow and Oracle 20–5 over Vesper.
+
+### Against perfect play
+
+On 10-pin boards the solver knows the value of every position, so it can referee. 1,547 games, everyone against everyone. A *mistake* is a move that gives away part of the best possible result. Cells are wins–draws–losses for the bot on the left.
+
+| | Pip | Juno | Marlow | Vesper | Oracle | Mistakes | Points given away per game |
+|---|---|---|---|---|---|---:|---:|
+| Random | 20–38–47 | 8–57–40 | 0–33–71 | 0–45–59 | 0–21–82 | 23.7% | 1.98 |
+| Pip | | 28–44–32 | 0–29–74 | 7–47–49 | 0–20–83 | 22.5% | 1.81 |
+| Juno | 32–44–28 | | 0–57–46 | 1–60–41 | 0–39–63 | 17.3% | 1.36 |
+| Marlow | 74–29–0 | 46–57–0 | | 2–95–5 | 0–100–2 | 7.2% | 0.47 |
+| Vesper | 49–47–7 | 41–60–1 | 5–95–2 | | 0–80–22 | 4.1% | 0.23 |
+| Oracle | 83–20–0 | 63–39–0 | 2–100–0 | 22–80–0 | | **0.0%** | **0.00** |
+
+On pins, Oracle is the solver, so it can't be beaten; among its perfect moves it picks the one that leaves you the fewest safe replies. Vesper looks exactly three moves ahead.
+
+On such small boards some neighbours are close. Pip and Juno are nearly level, and Vesper makes fewer mistakes than Marlow but doesn't beat it more often. The five levels are only cleanly spaced on open paper.
+
+(`node study/pin-ladder.js SEED SECONDS`, `node study/arena.js kwirn.html oracle vesper 100 100 100 1`)
